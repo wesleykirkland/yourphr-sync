@@ -225,12 +225,12 @@ It writes to the real Health Assistant. Stop the service first, so the two do no
 
 ## Development
 
-[mise](https://mise.jdx.dev) pins the toolchain (Python, uv, actionlint) in `mise.toml`, and
+[mise](https://mise.jdx.dev) pins the toolchain (Python, uv, arbitre) in `mise.toml`, and
 CI runs the same tasks:
 
 ```bash
 mise bootstrap --only tools,task   # tools, then .venv from uv.lock
-mise run check                     # ruff, actionlint, tests at 100% branch coverage
+mise run check                     # ruff, arbitre, tests at 100% branch coverage
 mise run image                     # the image, built with the pinned Python and uv
 ```
 

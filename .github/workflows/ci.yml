@@ -20,6 +20,7 @@ jobs:
   check:
     name: Lint, test (100% coverage), Codecov, SonarCloud
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
@@ -31,7 +32,7 @@ jobs:
           git checkout -q --detach "${GITHUB_SHA}"
 
       - name: mise bootstrap (tools + .venv)
-        uses: jdx/mise-action@v5
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         timeout-minutes: 3
         with:
           version: 2026.12.14
@@ -46,7 +47,7 @@ jobs:
         run: mise run test
 
       - name: Codecov
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -56,13 +57,14 @@ jobs:
       - name: SonarCloud
         # Not on pull requests from forks, which get no secrets.
         if: env.SONAR_TOKEN != ''
-        uses: SonarSource/sonarqube-scan-action@v9
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   python:
     name: Tests on Python ${{ matrix.python }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       matrix:
         python: ["3.12", "3.13"]
@@ -76,7 +78,7 @@ jobs:
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
           git checkout -q --detach FETCH_HEAD
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         timeout-minutes: 3
         with:
           version: 2026.12.14
@@ -87,6 +89,7 @@ jobs:
   image:
     name: Image builds and runs
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout (SHA-256 repository)
         run: |
@@ -94,16 +97,18 @@ jobs:
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
           git checkout -q --detach FETCH_HEAD
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         timeout-minutes: 3
         with:
           version: 2026.12.14
           install_args: python uv
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: mise run image
         run: mise run image
       - name: Smoke test
         run: |
-          docker run --rm yourphr-sync:dev --version
+          # By image id: exactly what was just built.
+          image=$(docker image inspect --format '{{.Id}}' yourphr-sync:dev)
+          docker run --rm "${image}" --version
           # Unconfigured: `check` names what is missing and exits 2.
-          set +e; docker run --rm yourphr-sync:dev check; test $? -eq 2
+          set +e; docker run --rm "${image}" check; test $? -eq 2

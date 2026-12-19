@@ -11,8 +11,8 @@
 [tools]
 python = "3.14.3"
 uv = "0.14.0"
-actionlint = "1.7.12"
-shellcheck = "0.11.0"  # actionlint checks each run: script with it
+arbitre = "3.1.0"     # GitHub Actions linter (actionlint's maintained fork, zizmor's security rules)
+shellcheck = "0.11.0"  # arbitre checks each run: script with it
 
 [env]
 # uv uses mise's Python, never a download of its own.
@@ -24,11 +24,11 @@ description = "Create .venv with phr-sync and its locked dependencies"
 run = "uv sync --frozen"
 
 [tasks.lint]
-description = "ruff check + format check, actionlint on the workflows"
+description = "ruff check + format check, arbitre on the workflows"
 run = [
   "uv run --frozen ruff check .",
   "uv run --frozen ruff format --check .",
-  "actionlint",
+  "arbitre",
 ]
 
 [tasks.test]
