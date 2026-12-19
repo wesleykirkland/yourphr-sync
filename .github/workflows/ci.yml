@@ -24,12 +24,12 @@ jobs:
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
-      - name: Checkout (SHA-256 repository, full history for SonarCloud)
+      - name: Checkout (SHA-256 repository)
         run: |
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" "+${GITHUB_REF}:refs/remotes/origin/ci"
-          git checkout -q --detach "${GITHUB_SHA}"
+          git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach FETCH_HEAD
 
       - name: mise bootstrap (tools + .venv)
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
