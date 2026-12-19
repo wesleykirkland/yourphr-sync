@@ -133,19 +133,19 @@ def test_main_reads_the_repository_and_writes_outputs(
     monkeypatch.chdir(repo)
     output = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    notes = tmp_path / "notes.md"
+    notes = repo / "release-notes.md"
 
     # No tag, nothing releasable.
-    assert release.main(["next", "--github-output", "--notes", str(notes)]) == 0
+    assert release.main(["next", "--github-output"]) == 0
     assert output.read_text() == "version=\nrelease=false\n"
     # The first release, by hand.
-    assert release.main(["next", "--version", "0.9.0", "--notes", str(notes)]) == 0
+    assert release.main(["next", "--version", "0.9.0"]) == 0
     assert capsys.readouterr().out.strip().endswith("0.9.0")
     _git(repo, "tag", "v0.9.0")
 
     _git(repo, "commit", "-q", "--allow-empty", "-m", "fix(sync): retry", "-m", "details")
     output.write_text("")
-    assert release.main(["next", "--github-output", "--notes", str(notes)]) == 0
+    assert release.main(["next", "--github-output"]) == 0
     assert output.read_text() == "version=0.9.1\nrelease=true\n"
     assert "- **sync:** retry" in notes.read_text()
     assert release.main(["next", "--version", "0.9.0"]) == 2

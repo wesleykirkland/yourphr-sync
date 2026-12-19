@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 python_version=$(mise current python)
 uv_version=$(mise current uv)
-if [ "$#" -eq 0 ]; then
+if [[ "$#" -eq 0 ]]; then
   set -- --load -t yourphr-sync:dev
 fi
 exec docker buildx build \

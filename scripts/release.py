@@ -5,7 +5,8 @@ subject, so main's history reads ``feat: ...``, ``fix(visits): ...``, and so on.
 
     python scripts/release.py next [--version X.Y.Z] [--github-output]
 
-prints the next version and writes the release notes to ``release-notes.md``.
+prints the next version and writes the release notes to ``release-notes.md`` in the
+working directory (a fixed name: the workflow reads it from there).
 With ``--github-output`` it also sets ``version`` and ``release`` (true / false)
 for the workflow. ``--version`` overrides the computed version (a first release,
 or a deliberate jump); it must be later than the last tag.
@@ -30,6 +31,8 @@ from pathlib import Path
 SUBJECT = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^)]+)\))?(?P<bang>!)?: (?P<desc>\S.*)$")
 VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE: ", re.MULTILINE)
+
+NOTES = Path("release-notes.md")
 
 NONE, PATCH, MINOR, MAJOR = range(4)
 _BUMPS = {"feat": MINOR, "fix": PATCH, "perf": PATCH, "revert": PATCH}
@@ -161,7 +164,6 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     nxt = sub.add_parser("next", help="print the next version, write release-notes.md")
     nxt.add_argument("--version", help="release this version instead of the computed one")
-    nxt.add_argument("--notes", default="release-notes.md", type=Path)
     nxt.add_argument("--github-output", action="store_true")
     args = parser.parse_args(argv)
 
@@ -172,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"release: {exc}", file=sys.stderr)
         return 2
     if result.version:
-        args.notes.write_text(result.notes)
+        NOTES.write_text(result.notes)
         print(result.version)
     else:
         print(f"release: no feat, fix, perf or breaking change since {tag}", file=sys.stderr)

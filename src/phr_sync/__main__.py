@@ -21,8 +21,11 @@ from phr_sync.clients import Fasten, SyncError, YourPHR
 from phr_sync.metrics import Metrics, serve
 from phr_sync.sync import Config, locked_pass, run_forever
 
+NOT_CONFIGURED = "not configured: %s"
+log = logging.getLogger("phr_sync")
 
-def main(argv: list[str] | None = None) -> int:
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="phr-sync")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve", help="run a pass every interval (the default)")
@@ -37,60 +40,54 @@ def main(argv: list[str] | None = None) -> int:
     fasten.add_argument("--dry-run", action="store_true", help="count, upload nothing")
     sub.add_parser("check", help="validate the settings and the doctors file, then exit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    args = parser.parse_args(argv)
+    return parser
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-        stream=sys.stdout,
+
+def _import_fasten(dry_run: bool) -> int:
+    fcfg = fasten_import.FastenConfig.from_env()
+    if problems := fcfg.problems():
+        log.error(NOT_CONFIGURED, "; ".join(problems))
+        return 2
+    client = Fasten(fcfg.fasten_url, verify=fcfg.fasten_verify_tls)
+    target = YourPHR(fcfg.yourphr_url)
+    try:
+        n = fasten_import.run(fcfg, dry_run=dry_run, fasten=client, yourphr=target)
+    except SyncError:
+        log.exception("import failed")
+        return 1
+    finally:
+        client.close()
+        target.close()
+    log.info("%s %d Fasten sources", "would move" if dry_run else "moved", n)
+    return 0
+
+
+def _check(cfg: Config) -> int:
+    if problems := cfg.problems():
+        for problem in problems:
+            log.error(NOT_CONFIGURED, problem)
+        return 2
+    doctors = cfg.doctors()
+    log.info(
+        "configuration ok: %s -> %s; doctors file: %s",
+        cfg.yourphr_url,
+        cfg.ha_url,
+        f"{len(doctors)} doctors ({cfg.doctors_file})" if cfg.doctors_file else "none",
     )
-    log = logging.getLogger("phr_sync")
+    return 0
 
-    if args.command == "import-fasten":
-        fcfg = fasten_import.FastenConfig.from_env()
-        if problems := fcfg.problems():
-            log.error("not configured: %s", "; ".join(problems))
-            return 2
-        client = Fasten(fcfg.fasten_url, verify=fcfg.fasten_verify_tls)
-        target = YourPHR(fcfg.yourphr_url)
-        try:
-            n = fasten_import.run(fcfg, dry_run=args.dry_run, fasten=client, yourphr=target)
-        except SyncError as exc:
-            log.error("import failed: %s", exc)
-            return 1
-        finally:
-            client.close()
-            target.close()
-        log.info("%s %d Fasten sources", "would move" if args.dry_run else "moved", n)
-        return 0
 
-    cfg = Config.from_env()
-    if args.command == "check":
-        if problems := cfg.problems():
-            for problem in problems:
-                log.error("not configured: %s", problem)
-            return 2
-        doctors = cfg.doctors()
-        log.info(
-            "configuration ok: %s -> %s; doctors file: %s",
-            cfg.yourphr_url,
-            cfg.ha_url,
-            f"{len(doctors)} doctors ({cfg.doctors_file})" if cfg.doctors_file else "none",
-        )
-        return 0
-    metrics = Metrics()
-    telemetry.setup(metrics)
-    if args.command == "once":
-        if args.status and not args.force:
-            parser.error("--status only applies with --force")
-        if problems := cfg.problems():
-            log.error("not configured: %s", "; ".join(problems))
-            return 2
-        try:
-            return 0 if locked_pass(cfg, metrics, force=args.force, status=args.status) else 1
-        finally:
-            telemetry.shutdown()  # flush the pass's spans and metrics before exiting
+def _once(cfg: Config, metrics: Metrics, *, force: bool, status: bool) -> int:
+    if problems := cfg.problems():
+        log.error(NOT_CONFIGURED, "; ".join(problems))
+        return 2
+    try:
+        return 0 if locked_pass(cfg, metrics, force=force, status=status) else 1
+    finally:
+        telemetry.shutdown()  # flush the pass's spans and metrics before exiting
 
+
+def _serve(cfg: Config, metrics: Metrics) -> int:
     serve(metrics, cfg.metrics_port)
     log.info(
         "phr-sync: %s -> %s every %ds; metrics on :%d",
@@ -101,6 +98,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     run_forever(cfg, metrics)
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        stream=sys.stdout,
+    )
+    if args.command == "import-fasten":
+        return _import_fasten(args.dry_run)
+    cfg = Config.from_env()
+    if args.command == "check":
+        return _check(cfg)
+    metrics = Metrics()
+    telemetry.setup(metrics)
+    if args.command == "once":
+        if args.status and not args.force:
+            parser.error("--status only applies with --force")
+        return _once(cfg, metrics, force=args.force, status=args.status)
+    return _serve(cfg, metrics)
 
 
 if __name__ == "__main__":  # pragma: no cover
