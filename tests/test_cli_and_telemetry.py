@@ -152,7 +152,8 @@ def test_metrics_server_serves_metrics_and_health() -> None:
         assert b'phr_sync_runs_total{result="ok"} 1' in body
         assert body.count(b"# TYPE phr_sync_runs_total counter") == 1
         health = urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=5)
-        assert health.status == 200 and health.read() == b"ok\n"
+        assert health.status == 200
+        assert health.read() == b"ok\n"
         with pytest.raises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/nope", timeout=5)
         assert caught.value.code == 404
@@ -247,6 +248,7 @@ def test_stamping_logs_twice_does_not_stamp_twice() -> None:
         telemetry._stamp_logs()
         telemetry._stamp_logs()
         fmt = handler.formatter._fmt  # type: ignore[union-attr]
-        assert fmt is not None and fmt.count("%(trace)s") == 1
+        assert fmt is not None
+        assert fmt.count("%(trace)s") == 1
     finally:
         root.removeHandler(handler)

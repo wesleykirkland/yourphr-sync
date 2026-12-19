@@ -34,7 +34,8 @@ def _c(subject: str, body: str = "", sha: str = "a" * 64) -> tuple[str, str, str
 def test_parse(subject: str, body: str, kind: tuple[str, str, bool]) -> None:
     commit = release.parse("s", subject, body)
     assert commit is not None
-    assert (commit.type, commit.scope, commit.breaking) == kind
+    got = (commit.type, commit.scope, commit.breaking)
+    assert got == kind
 
 
 @pytest.mark.parametrize(
@@ -99,7 +100,8 @@ def test_breaking_changes_get_their_own_section() -> None:
 
 def test_nothing_releasable_is_no_release() -> None:
     result = release.plan("v1.0.0", [_c("docs: x"), _c("ci: y")])
-    assert result.version is None and result.notes == ""
+    assert result.version is None
+    assert result.notes == ""
 
 
 def test_an_override_must_move_forward() -> None:

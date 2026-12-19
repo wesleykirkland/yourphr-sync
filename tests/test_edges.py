@@ -28,7 +28,8 @@ def test_note_text_skips_undecodable_and_empty_attachments_and_truncates() -> No
     assert extras.note_text(doc({"contentType": "text/plain", "data": _b64("   ")})) is None
     assert extras.note_text(doc({"contentType": "application/pdf", "data": _b64("x")})) is None
     long = extras.note_text(doc({"contentType": "text/plain", "data": _b64("x" * 30000)}))
-    assert long is not None and long.endswith("[... truncated]")
+    assert long is not None
+    assert long.endswith("[... truncated]")
 
 
 def test_note_encounter_skips_visits_not_in_the_export() -> None:
@@ -288,7 +289,8 @@ def test_vaccination_fields_from_a_full_and_a_sparse_immunization() -> None:
     )
     assert two["status"] == "not-done"  # and no reason given
     assert two["administered_at"] == "2023-09-01T00:00:00Z"
-    assert two["dose_number"] is None and two["note"] is None
+    assert two["dose_number"] is None
+    assert two["note"] is None
     assert vaccines.cvx_code(resources[1]) is None
     assert vaccines._iso(None) is None
 
@@ -395,7 +397,9 @@ def test_apply_reuses_imported_doctors_and_organizations_and_existing_names() ->
         (exam, {"doctor_ids": [imported_dr], "organization_id": imported_org}),
         (exam2, {"doctor_ids": ["d-9"], "organization_id": "org-x"}),
     ]
-    assert stats.updated == 2 and stats.doctors_created == 0 and stats.facilities_created == 0
+    assert stats.updated == 2
+    assert stats.doctors_created == 0
+    assert stats.facilities_created == 0
     assert visits.apply([], ha=ha, patient_id=PATIENT, source_key=SRC).visits == 0  # type: ignore[arg-type]
 
 

@@ -110,26 +110,33 @@ def test_paged_calls_read_every_page() -> None:
     assert len(ha.document_names()) == 403
 
 
-def test_import_answers_that_are_not_a_result() -> None:
-    with pytest.raises(SyncError, match="not JSON"):
-        _client(HealthAssistant, _status(200, b"<html>")).import_bundle("f", {})
-    with pytest.raises(SyncError, match="unexpected response shape"):
-        _client(HealthAssistant, _status(200, [1])).import_bundle("f", {})
-    with pytest.raises(SyncError, match=r"status failed \(2 errors\)"):
-        _client(
-            HealthAssistant, _status(200, {"status": "FAILED", "errors": ["a", "b"]})
-        ).import_bundle("f", {})
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (_status(200, b"<html>"), "not JSON"),
+        (_status(200, [1]), "unexpected response shape"),
+        (_status(200, {"status": "FAILED", "errors": ["a", "b"]}), r"status failed \(2 errors\)"),
+    ],
+)
+def test_import_answers_that_are_not_a_result(response: Any, message: str) -> None:
+    ha = _client(HealthAssistant, response)
+    with pytest.raises(SyncError, match=message):
+        ha.import_bundle("f", {})
 
 
-def test_health_assistant_sign_in_answers() -> None:
-    with pytest.raises(SyncError, match="HTTP 401"):
-        _client(HealthAssistant, _status(401, b"not json")).sign_in("a@b", "pw")
-    with pytest.raises(SyncError, match="not JSON"):
-        _client(HealthAssistant, _status(200, b"<html>")).sign_in("a@b", "pw")
-    with pytest.raises(SyncError, match="not JSON"):
-        _client(HealthAssistant, _status(200, ["a list"])).sign_in("a@b", "pw")
-    with pytest.raises(SyncError, match="no access token"):
-        _client(HealthAssistant, _status(200, {"token_type": "bearer"})).sign_in("a@b", "pw")
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (_status(401, b"not json"), "HTTP 401"),
+        (_status(200, b"<html>"), "not JSON"),
+        (_status(200, ["a list"]), "not JSON"),
+        (_status(200, {"token_type": "bearer"}), "no access token"),
+    ],
+)
+def test_health_assistant_sign_in_answers(response: Any, message: str) -> None:
+    ha = _client(HealthAssistant, response)
+    with pytest.raises(SyncError, match=message):
+        ha.sign_in("a@b", "pw")
 
 
 def test_health_assistant_sends_a_host_override_only_when_given() -> None:
@@ -141,7 +148,8 @@ def test_health_assistant_sends_a_host_override_only_when_given() -> None:
 
     _client(HealthAssistant, handler).doctors()
     _client(HealthAssistant, handler, host="health.example.test").doctors()
-    assert seen[0]["host"] == "svc" and "x-forwarded-proto" not in seen[0]
+    assert seen[0]["host"] == "svc"
+    assert "x-forwarded-proto" not in seen[0]
     assert seen[1]["host"] == "health.example.test"
     assert seen[1]["x-forwarded-proto"] == "https"
 
@@ -163,7 +171,8 @@ def test_document_upload_sends_the_visit_when_there_is_one() -> None:
             examination_id=exam,
             extract=True,
         )
-    assert b'name="examination_id"' in forms[0] and b"exam-1" in forms[0]
+    assert b'name="examination_id"' in forms[0]
+    assert b"exam-1" in forms[0]
     assert b'name="examination_id"' not in forms[1]
     assert b"true" in forms[0]
 
@@ -182,8 +191,9 @@ def test_document_upload_sends_the_visit_when_there_is_one() -> None:
     ],
 )
 def test_yourphr_sign_in_failures(response: Any, message: str) -> None:
+    y = _client(YourPHR, response)
     with pytest.raises(SyncError, match=message):
-        _client(YourPHR, response).sign_in("u", "p")
+        y.sign_in("u", "p")
 
 
 def test_yourphr_sources_skip_rows_without_an_id() -> None:
@@ -203,13 +213,16 @@ def test_yourphr_sources_skip_rows_without_an_id() -> None:
     ],
 )
 def test_yourphr_export_failures(response: Any, message: str) -> None:
+    y = _client(YourPHR, response)
     with pytest.raises(SyncError, match=message):
-        _client(YourPHR, response).export("s1")
+        y.export("s1")
 
 
 def test_yourphr_upload_failure() -> None:
+    y = _client(YourPHR, _status(413))
+    bundle = {"resourceType": "Bundle"}
     with pytest.raises(SyncError, match="YourPHR upload: HTTP 413"):
-        _client(YourPHR, _status(413)).upload("f.json", {"resourceType": "Bundle"})
+        y.upload("f.json", bundle)
 
 
 def test_fasten_sign_in_and_resources() -> None:
@@ -237,6 +250,7 @@ def test_fasten_sign_in_and_resources() -> None:
     assert f.sources() == [{"id": "a"}]
     assert [r["id"] for r in f.resources("a")] == ["o1", "c1"]
     f.close()
+    tokenless = _client(Fasten, _status(200, {"data": None}))
     with pytest.raises(SyncError, match="no token"):
-        _client(Fasten, _status(200, {"data": None})).sign_in("u", "p")
+        tokenless.sign_in("u", "p")
     assert _client(Fasten, _status(200, {"data": None})).resources("a") == []

@@ -94,7 +94,8 @@ def test_entries_collapse_patients_and_rewrite_references() -> None:
     entries, stats = to_ha_entries(_export(), source_key=SRC, patient_id=PATIENT)
     by = _by_type(entries)
 
-    assert "Patient" not in by and stats.patients_collapsed == 1
+    assert "Patient" not in by
+    assert stats.patients_collapsed == 1
     assert stats.skipped == {"Immunization": 1}
 
     enc = by["Encounter"][0]
@@ -113,7 +114,8 @@ def test_entries_collapse_patients_and_rewrite_references() -> None:
     # Contained references are local and untouched.
     assert o1["specimen"] == {"reference": "#s1"}
     # The provider's meta (versionId, US Core profile claims) is replaced.
-    assert "profile" not in o1["meta"] and "versionId" not in o1["meta"]
+    assert "profile" not in o1["meta"]
+    assert "versionId" not in o1["meta"]
     assert o1["meta"]["tag"][0]["code"] == "phr-sync"
 
     o2 = next(r for r in by["Observation"] if r["meta"]["source"].endswith("Observation/o2"))
@@ -179,7 +181,8 @@ def test_chunks_keep_order_and_size() -> None:
 def test_digests_ignore_key_order() -> None:
     a = resource_digests([{"resourceType": "Observation", "id": "o1", "a": 1, "b": 2}])
     b = resource_digests([{"b": 2, "id": "o1", "a": 1, "resourceType": "Observation"}])
-    assert a == b and list(a) == ["Observation/o1"]
+    assert a == b
+    assert list(a) == ["Observation/o1"]
 
 
 def test_source_key_prefers_the_fhir_server() -> None:
@@ -833,7 +836,8 @@ def test_visit_notes_land_on_the_examination_notes() -> None:
     ]
     stats = extras.ExtrasStats()
     with_notes = extras.attach_notes(export, stats)
-    assert stats.notes_on_visits == 2 and stats.attachments_unreachable == 1
+    assert stats.notes_on_visits == 2
+    assert stats.attachments_unreachable == 1
     assert "_phr_sync_notes" not in export[0]  # the export itself is untouched
     entries, _ = to_ha_entries(with_notes, source_key=SRC, patient_id=PATIENT)
     enc = next(e["resource"] for e in entries if e["resource"]["resourceType"] == "Encounter")
@@ -880,7 +884,8 @@ def test_unsupported_types_become_linked_events_written_once(tmp_path: Path) -> 
     assert set(created) == {"Procedure: Biopsy", "Note: Progress Note · 2024-05-01 · Dr. Example"}
     biopsy = created["Procedure: Biopsy"]
     assert biopsy["examinations"] == [{"examination_id": stable_id(SRC, "Encounter", "e1")}]
-    assert biopsy["onset_date"] == "2024-05-01T00:00:00Z" and biopsy["status"] == "RESOLVED"
+    assert biopsy["onset_date"] == "2024-05-01T00:00:00Z"
+    assert biopsy["status"] == "RESOLVED"
     assert (biopsy["coding_system"], biopsy["code"]) == ("snomed", "1")
     note = created["Note: Progress Note · 2024-05-01 · Dr. Example"]
     assert "Phone call" in note["description"]
@@ -892,7 +897,8 @@ def test_unsupported_types_become_linked_events_written_once(tmp_path: Path) -> 
         for e in b["entry"]
         if e["resource"]["resourceType"] == "Condition"
     )
-    assert cond["code"]["text"] == "Asthma" and cond["onsetDateTime"] == "2020-01-01"
+    assert cond["code"]["text"] == "Asthma"
+    assert cond["onsetDateTime"] == "2020-01-01"
     assert "onsetPeriod" not in cond
 
     # Nothing changed: no event is written again (the condition stays linked).
@@ -1206,7 +1212,8 @@ def test_a_pass_is_one_trace_of_named_steps(tmp_path: Path) -> None:
     } <= names
     assert len({s.context.trace_id for s in spans}) == 1
     root = next(s for s in spans if s.name == "phr-sync pass")
-    assert root.parent is None and root.attributes["phr_sync.ok"] is True
+    assert root.parent is None
+    assert root.attributes["phr_sync.ok"] is True
     source = next(s for s in spans if s.name == "phr-sync source")
     assert source.attributes["phr_sync.source.id"] == "source-1"
 
@@ -1241,7 +1248,8 @@ def test_metrics_export_with_prometheus_friendly_names() -> None:
     runs = exported["phr_sync_runs"]
     assert runs.data.is_monotonic
     point = runs.data.data_points[0]
-    assert point.value == 1 and dict(point.attributes) == {"result": "ok"}
+    assert point.value == 1
+    assert dict(point.attributes) == {"result": "ok"}
     assert exported["phr_sync_last_success_timestamp_seconds"].data.data_points[0].value == 123.0
     assert all(not m.unit for m in exported.values())  # unit "1" would add `_ratio`
 
@@ -1431,7 +1439,8 @@ def test_a_refused_visit_link_falls_back_and_failures_do_not_fail_the_pass(
     metrics = Metrics()
     assert _pass(fake2, State(tmp_path / "2"), metrics)
     assert metrics.get("phr_sync_documents_pending", source="source-1") == 1
-    assert "secret" not in caplog.text and "Discharge" not in caplog.text
+    assert "secret" not in caplog.text
+    assert "Discharge" not in caplog.text
 
 
 def test_documents_are_paced_per_pass(tmp_path: Path) -> None:
@@ -1574,13 +1583,16 @@ def test_a_pass_fills_in_visit_doctors_and_facility_once_and_never_overrides(
     fake.exams[exam_id]["organization"] = {"id": "org-by-hand"}
     assert _pass(fake, State(tmp_path), metrics)
     assert fake.exam_writes == []
-    assert len(fake.doctors) == 1 and len(fake.orgs) == 2
+    assert len(fake.doctors) == 1
+    assert len(fake.orgs) == 2
 
 
 def test_a_visit_not_in_health_assistant_yet_is_left_for_the_next_pass(tmp_path: Path) -> None:
     fake = FakeServices([_visit_encounter()])
     assert _pass(fake, State(tmp_path), Metrics())
-    assert fake.exam_writes == [] and fake.doctors == [] and fake.orgs == []
+    assert fake.exam_writes == []
+    assert fake.doctors == []
+    assert fake.orgs == []
 
 
 def test_events_name_their_doctors_labelled() -> None:
@@ -1912,8 +1924,9 @@ def test_a_pass_reads_the_doctors_file_and_a_broken_one_fails_it(
     # Edited between passes: read again. Broken: the pass stops before it signs in.
     mapping.write_text("[[doctor]]\nname = 'Pat Primary, MD'\n")
     caplog.set_level(logging.INFO, logger="phr_sync")
+    again, metrics = State(state), Metrics()
     with pytest.raises(SyncError, match="doctors file"):
-        _pass(fake, State(state), Metrics(), doctors_file=mapping)
+        _pass(fake, again, metrics, doctors_file=mapping)
 
 
 def test_the_example_doctors_file_loads() -> None:

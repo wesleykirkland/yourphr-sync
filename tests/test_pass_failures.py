@@ -209,7 +209,8 @@ def test_a_vaccine_catalog_refusal_still_writes_the_vaccination(
     assert metrics.get("phr_sync_failures_total", stage="vaccine-catalog") == 1
     assert any("cannot add CVX 999" in r.getMessage() for r in caplog.records)
     [(method, body)] = fake.vaccine_writes
-    assert method == "POST" and body["vaccine_catalog_id"] is None
+    assert method == "POST"
+    assert body["vaccine_catalog_id"] is None
 
 
 def test_documents_that_cannot_be_decoded_or_are_refused_do_not_fail_the_pass(
@@ -323,15 +324,17 @@ def test_run_forever_idles_until_configured_then_passes(
 
     monkeypatch.setattr(sync.time, "sleep", sleep)
     metrics = Metrics()
+    unconfigured = Config.from_env({})
     with pytest.raises(_Stop):
-        sync.run_forever(Config.from_env({}), metrics)
+        sync.run_forever(unconfigured, metrics)
     assert metrics.get("phr_sync_configured") == 0
     assert metrics.get("phr_sync_runs_total", result="unconfigured") == 1
 
     passes: list[bool] = []
     monkeypatch.setattr(sync, "locked_pass", lambda cfg, metrics: passes.append(True))
+    configured = _cfg(PHR_SYNC_STATE_DIR=str(tmp_path))
     with pytest.raises(_Stop):
-        sync.run_forever(_cfg(PHR_SYNC_STATE_DIR=str(tmp_path)), metrics)
+        sync.run_forever(configured, metrics)
     assert metrics.get("phr_sync_configured") == 1
     assert passes == [True]
     assert sleeps == [900, pytest.approx(900, abs=5)]
