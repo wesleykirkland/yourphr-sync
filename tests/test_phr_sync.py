@@ -327,6 +327,9 @@ class _EventsMixin:
             event_id = f"ev-{len(self.events)}"
             self.events[event_id] = {"id": event_id, **body}
             self.event_writes.append(("POST", event_id, body))
+            if body.get("coding_system"):
+                # Health Assistant 0.17.1: saved, then a 500 serialising the reply.
+                return httpx.Response(500, json={"detail": "Internal Server Error"})
             return httpx.Response(200, json=self.events[event_id])
         event_id = path.rsplit("/", 1)[1]
         self.events[event_id].update(body)
@@ -886,7 +889,19 @@ def test_unsupported_types_become_linked_events_written_once(tmp_path: Path) -> 
     assert biopsy["examinations"] == [{"examination_id": stable_id(SRC, "Encounter", "e1")}]
     assert biopsy["onset_date"] == "2024-05-01T00:00:00Z"
     assert biopsy["status"] == "RESOLVED"
-    assert (biopsy["coding_system"], biopsy["code"]) == ("snomed", "1")
+    # Created without its coding or digest (Health Assistant 0.17.1 answers 500 to a
+    # create that has one), then updated with everything.
+    assert (biopsy["coding_system"], biopsy["code"]) == (None, None)
+    assert "phr_sync_digest" not in biopsy["event_metadata"]
+    biopsy_id = next(i for m, i, b in fake.event_writes if m == "POST" and b is biopsy)
+    coded = [b for m, i, b in fake.event_writes if m == "PUT" and i == biopsy_id]
+    assert len(coded) == 1
+    assert (coded[0]["coding_system"], coded[0]["code"]) == ("snomed", "1")
+    assert coded[0]["event_metadata"]["phr_sync_digest"]
+    assert (fake.events[biopsy_id]["coding_system"], fake.events[biopsy_id]["code"]) == (
+        "snomed",
+        "1",
+    )
     note = created["Note: Progress Note · 2024-05-01 · Dr. Example"]
     assert "Phone call" in note["description"]
     link = [b for m, i, b in fake.event_writes if m == "PUT" and i == cond_id]

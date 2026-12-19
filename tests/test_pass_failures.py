@@ -338,3 +338,27 @@ def test_run_forever_idles_until_configured_then_passes(
     assert metrics.get("phr_sync_configured") == 1
     assert passes == [True]
     assert sleeps == [900, pytest.approx(900, abs=5)]
+
+
+def test_a_coded_event_whose_update_fails_is_coded_on_the_next_pass(tmp_path: Path) -> None:
+    """The create lands without its coding or digest; when the update that adds them
+    fails, the next pass sees the digest missing and sends the update again."""
+    coded = {
+        **_PROCEDURE,
+        "code": {
+            "text": "Biopsy",
+            "coding": [{"system": "http://snomed.info/sct", "code": "86273004"}],
+        },
+    }
+    fake = Failing([coded], ("PUT", "/api/v1/clinical-events/"))
+    assert not _run(fake, tmp_path, Metrics())
+    (event,) = fake.events.values()
+    assert event["coding_system"] is None
+    assert "phr_sync_digest" not in event["event_metadata"]
+
+    fake.fail.clear()
+    assert _run(fake, tmp_path, Metrics())
+    (event,) = fake.events.values()
+    assert (event["coding_system"], event["code"]) == ("snomed", "86273004")
+    assert event["event_metadata"]["phr_sync_digest"]
+    assert [m for m, _, _ in fake.event_writes].count("POST") == 1

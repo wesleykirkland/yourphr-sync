@@ -139,8 +139,10 @@ doctors file replaces whichever was found. Generic displays ("Physician", "Provi
   Encounter, Condition, AllergyIntolerance, MedicationRequest, MedicationStatement, Observation,
   DiagnosticReport, Communication), each fitted to what that import reads: a visit with only an
   end date gets it as its start, its visit type becomes its notes, a Condition gets `code.text` and
-  an onset date, a medication named only by reference gets a concept, and items whose required
-  reference phr-sync dropped are removed (one invalid resource fails a whole bundle). Results
+  an onset date, a medication named only by reference gets a concept, a dosage text longer than
+  Health Assistant stores (255 characters) is shortened with the whole text kept on the
+  medication's note, and items whose required reference phr-sync dropped are removed (one invalid
+  resource fails a whole bundle). Results
   sharing a name and timestamp with different values are moved a second apart, since Health
   Assistant would merge them.
 - **Provider notes** (DocumentReference with HTML or text) are appended, as plain text, to the
@@ -153,7 +155,9 @@ doctors file replaces whichever was found. Generic displays ("Physician", "Provi
   MedicationAdministration, FamilyMemberHistory, CareTeam, Coverage, QuestionnaireResponse,
   Appointment (past and upcoming), and notes with no visit. Each is titled, dated, linked to its
   visit, and names its doctors. An event carries a SNOMED or LOINC code only (Health Assistant
-  0.16.1 fails on any other system); every code is kept in `event_metadata.codes`.
+  fails on any other system); every code is kept in `event_metadata.codes`. A coded event is
+  created without its code, then updated with it: Health Assistant 0.17.1 saves a new coded event
+  and then answers 500.
   `event_metadata.phr_sync_key` keeps re-sends on the same event, and one deleted in Health
   Assistant comes back. Conditions are re-linked to their visit, which the import drops.
 - **Doctors and facility on each visit**: added, never removed, and the facility only set on a

@@ -336,11 +336,44 @@ def _name_medication(res: dict[str, Any], medications: dict[str, dict[str, Any]]
 
 _MEDICATION_TYPES = frozenset({"MedicationRequest", "MedicationStatement"})
 
+# Health Assistant's medication.dosage is varchar(255); a longer dosage text fails
+# the insert, and with it the whole bundle (fhir_to_medication*_orm read only the
+# first dosage's text).
+_DOSAGE_MAX = 255
+
+
+def _fit_dosage(body: dict[str, Any], key: str) -> None:
+    """Shortens a first dosage text that Health Assistant cannot store, and keeps the
+    whole text on the note it does store (note[0].text, an unbounded column)."""
+    dosages = body.get(key)
+    first = dosages[0] if isinstance(dosages, list) and dosages else None
+    text = first.get("text") if isinstance(first, dict) else None
+    if not isinstance(text, str) or len(text) <= _DOSAGE_MAX:
+        return
+    first["text"] = text[: _DOSAGE_MAX - 1] + "\u2026"
+    notes = body.get("note") if isinstance(body.get("note"), list) else []
+    full = f"Dosage: {text}"
+    if notes and isinstance(notes[0], dict):
+        kept = notes[0].get("text")
+        body["note"] = [{**notes[0], "text": f"{kept}\n\n{full}" if kept else full}, *notes[1:]]
+    else:
+        body["note"] = [{"text": full}, *notes]
+
+
+def _fit_medication_request(body: dict[str, Any]) -> None:
+    _fit_dosage(body, "dosageInstruction")
+
+
+def _fit_medication_statement(body: dict[str, Any]) -> None:
+    _fit_dosage(body, "dosage")
+
 
 _FIT = {
     "Encounter": _fit_encounter_all,
     "DiagnosticReport": _fit_diagnostic_report,
     "Condition": _fit_condition,
+    "MedicationRequest": _fit_medication_request,
+    "MedicationStatement": _fit_medication_statement,
 }
 
 

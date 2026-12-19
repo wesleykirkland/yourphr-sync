@@ -254,3 +254,66 @@ def test_fasten_sign_in_and_resources() -> None:
     with pytest.raises(SyncError, match="no token"):
         tokenless.sign_in("u", "p")
     assert _client(Fasten, _status(200, {"data": None})).resources("a") == []
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (httpx.Response(200, text="not json"), "response is not JSON"),
+        (httpx.Response(200, json=[1]), "response is not JSON"),
+        (httpx.Response(200, json={}), "no id in the response"),
+    ],
+)
+def test_event_create_needs_the_new_id(response: httpx.Response, message: str) -> None:
+    ha = HealthAssistant("http://ha", transport=httpx.MockTransport(lambda _: response))
+    with pytest.raises(SyncError, match=message):
+        ha.create_event({"title": "x"})
+
+
+class _ResetOnce(httpx.BaseTransport):
+    """Fails the first request with a reset connection, then answers 200."""
+
+    def __init__(self, error: type[Exception]) -> None:
+        self.error, self.calls = error, 0
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        if self.calls == 1:
+            raise self.error("connection reset", request=request)
+        return httpx.Response(200, json={"id": "x"})
+
+
+@pytest.mark.parametrize("error", [httpx.ReadError, httpx.RemoteProtocolError])
+def test_an_idempotent_call_on_a_dead_connection_is_sent_again(error: type[Exception]) -> None:
+    inner = _ResetOnce(error)
+    ha = HealthAssistant("http://ha", transport=inner)
+    assert ha.vaccinations("p") == {"id": "x"}
+    assert inner.calls == 2
+
+
+def test_a_post_on_a_dead_connection_is_not_sent_again() -> None:
+    inner = _ResetOnce(httpx.ReadError)
+    ha = HealthAssistant("http://ha", transport=inner)
+    with pytest.raises(httpx.ReadError):
+        ha.create_event({"title": "x"})
+    assert inner.calls == 1
+
+
+def test_clients_close_their_transport() -> None:
+    closed = []
+
+    class Inner(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200)
+
+        def close(self) -> None:
+            closed.append(True)
+
+    YourPHR("http://y", transport=Inner()).close()
+    assert closed == [True]
+
+
+def test_without_a_transport_the_clients_use_httpx_with_tls_as_asked() -> None:
+    fasten = Fasten("https://fasten", verify=False)
+    assert isinstance(fasten.http._transport.inner, httpx.HTTPTransport)  # type: ignore[attr-defined]
+    fasten.close()
