@@ -163,18 +163,23 @@ def _rewrite(node: Any, ctx: _Context) -> Any:
         out[key] = rewritten
     ref = node.get("reference")
     if isinstance(ref, str) and not ref.startswith("#"):
-        resolved = _resolve(ref, ctx)
-        if resolved is None:
-            # A target we do not import (a type Health Assistant cannot store, or a
-            # resource the export did not include). A dangling id would fail the
-            # row, so keep only the human-readable part.
-            out.pop("reference", None)
-            ctx.stats.references_dropped += 1
-            if not out:
-                return None
-        else:
-            out["reference"] = resolved
+        return _point_reference(out, ref, ctx)
     return out
+
+
+def _point_reference(out: dict[str, Any], ref: str, ctx: _Context) -> dict[str, Any] | None:
+    """``out`` (a rewritten Reference) pointing at ``ref``'s new id, or without the
+    reference when it resolves to nothing; None if nothing else is left."""
+    resolved = _resolve(ref, ctx)
+    if resolved is not None:
+        out["reference"] = resolved
+        return out
+    # A target we do not import (a type Health Assistant cannot store, or a
+    # resource the export did not include). A dangling id would fail the
+    # row, so keep only the human-readable part.
+    out.pop("reference", None)
+    ctx.stats.references_dropped += 1
+    return out or None
 
 
 def _concept_text(concept: Any) -> str | None:
@@ -274,6 +279,30 @@ def _fit_condition(body: dict[str, Any]) -> None:
             body.pop("abatementPeriod", None)
 
 
+def _referenced_medication(
+    res: dict[str, Any], target: Any, medications: dict[str, dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The Medication ``target`` names: one in ``res``'s ``contained`` for a
+    ``#local`` reference, else one from the export."""
+    if not isinstance(target, str):
+        return None
+    if target.startswith("#"):
+        return next(
+            (
+                c
+                for c in res.get("contained") or []
+                if isinstance(c, dict)
+                and c.get("resourceType") == "Medication"
+                and c.get("id") == target[1:]
+            ),
+            None,
+        )
+    match = _REFERENCE.search(target)
+    if match and match.group("type") == "Medication":
+        return medications.get(match.group("id"))
+    return None
+
+
 # Per-type fixes applied to every entry before it is sent.
 def _name_medication(res: dict[str, Any], medications: dict[str, dict[str, Any]]) -> None:
     """Give a MedicationRequest/Statement the medicationCodeableConcept Health
@@ -291,23 +320,7 @@ def _name_medication(res: dict[str, Any], medications: dict[str, dict[str, Any]]
     ref = res.get("medicationReference")
     if not isinstance(ref, dict):
         return
-    target = ref.get("reference")
-    med: dict[str, Any] | None = None
-    if isinstance(target, str) and target.startswith("#"):
-        med = next(
-            (
-                c
-                for c in res.get("contained") or []
-                if isinstance(c, dict)
-                and c.get("resourceType") == "Medication"
-                and c.get("id") == target[1:]
-            ),
-            None,
-        )
-    elif isinstance(target, str):
-        match = _REFERENCE.search(target)
-        if match and match.group("type") == "Medication":
-            med = medications.get(match.group("id"))
+    med = _referenced_medication(res, ref.get("reference"), medications)
     display = ref.get("display").strip() if isinstance(ref.get("display"), str) else ""
     code = med.get("code") if med else None
     if isinstance(code, dict) and _concept_text(code):
@@ -437,6 +450,68 @@ def keep_medication_status(
     return out, kept, held_back
 
 
+def _index(resources: list[dict[str, Any]]) -> tuple[set[tuple[str, str]], dict[str, str | None]]:
+    """The (type, id) pairs we import, and each bare id's one type (None when ambiguous)."""
+    present: set[tuple[str, str]] = set()
+    by_bare_id: dict[str, str | None] = {}
+    for r in resources:
+        rtype, rid = r.get("resourceType"), r.get("id")
+        if not isinstance(rtype, str) or not isinstance(rid, str):
+            continue
+        if rtype in _ORDER:
+            present.add((rtype, rid))
+        if rtype in _ORDER or rtype == "Patient":
+            # A bare id seen under two types is ambiguous for urn:uuid references.
+            by_bare_id[rid] = rtype if by_bare_id.get(rid, rtype) == rtype else None
+    return present, by_bare_id
+
+
+def _put_on_patient(body: dict[str, Any], rtype: str, patient_id: str, stats: ConvertStats) -> None:
+    """Every patient-scoped resource ends up on the configured patient, including
+    one whose subject was a target we could not keep (display text only)."""
+    patient_field = PATIENT_FIELD.get(rtype)
+    if not patient_field:
+        return
+    patient_ref = f"Patient/{patient_id}"
+    current = body.get(patient_field)
+    if not isinstance(current, dict) or current.get("reference") != patient_ref:
+        kept = current if isinstance(current, dict) else {}
+        body[patient_field] = {**kept, "reference": patient_ref}
+        stats.patient_added += 1
+
+
+def _to_body(
+    r: dict[str, Any],
+    rtype: str,
+    rid: str,
+    ctx: _Context,
+    shifts: dict[str, int],
+    medications: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """The Health Assistant resource for one export resource."""
+    source = copy.deepcopy(r)
+    if rtype in _MEDICATION_TYPES:
+        _name_medication(source, medications)
+    body = _rewrite(source, ctx) or {}
+    body["resourceType"] = rtype
+    body["id"] = stable_id(ctx.source_key, rtype, rid)
+    fit = _FIT.get(rtype)
+    if fit:
+        fit(body)
+    if rtype == "Observation" and rid in shifts:
+        body["effectiveDateTime"] = _shift_seconds(body["effectiveDateTime"], shifts[rid])
+        ctx.stats.observations_separated += 1
+    # Replace meta wholesale: the provider's versionId/lastUpdated are not ours,
+    # and a meta.profile claim (US Core) would be checked against profiles
+    # Health Assistant does not carry.
+    body["meta"] = {
+        "source": f"urn:phr-sync:{ctx.source_key}:{rtype}/{rid}",
+        "tag": [{"system": TAG_SYSTEM, "code": "phr-sync"}],
+    }
+    _put_on_patient(body, rtype, ctx.patient_id, ctx.stats)
+    return body
+
+
 def to_ha_entries(
     resources: list[dict[str, Any]],
     *,
@@ -451,17 +526,7 @@ def to_ha_entries(
     them become entries. None means all.
     """
     stats = ConvertStats()
-    present: set[tuple[str, str]] = set()
-    by_bare_id: dict[str, str | None] = {}
-    for r in resources:
-        rtype, rid = r.get("resourceType"), r.get("id")
-        if not isinstance(rtype, str) or not isinstance(rid, str):
-            continue
-        if rtype in _ORDER:
-            present.add((rtype, rid))
-        if rtype in _ORDER or rtype == "Patient":
-            # A bare id seen under two types is ambiguous for urn:uuid references.
-            by_bare_id[rid] = rtype if by_bare_id.get(rid, rtype) == rtype else None
+    present, by_bare_id = _index(resources)
     ctx = _Context(source_key, patient_id, present, by_bare_id, stats)
     shifts = _collision_shifts(resources)
     medications = {
@@ -481,41 +546,12 @@ def to_ha_entries(
             continue
         if include is not None and f"{rtype}/{rid}" not in include:
             continue
-        new_id = stable_id(source_key, rtype, rid)
-        source = copy.deepcopy(r)
-        if rtype in _MEDICATION_TYPES:
-            _name_medication(source, medications)
-        body = _rewrite(source, ctx) or {}
-        body["resourceType"] = rtype
-        body["id"] = new_id
-        fit = _FIT.get(rtype)
-        if fit:
-            fit(body)
-        if rtype == "Observation" and rid in shifts:
-            body["effectiveDateTime"] = _shift_seconds(body["effectiveDateTime"], shifts[rid])
-            stats.observations_separated += 1
-        # Replace meta wholesale: the provider's versionId/lastUpdated are not ours,
-        # and a meta.profile claim (US Core) would be checked against profiles
-        # Health Assistant does not carry.
-        body["meta"] = {
-            "source": f"urn:phr-sync:{source_key}:{rtype}/{rid}",
-            "tag": [{"system": TAG_SYSTEM, "code": "phr-sync"}],
-        }
-        # Every patient-scoped resource ends up on the configured patient, including
-        # one whose subject was a target we could not keep (display text only).
-        patient_field = PATIENT_FIELD.get(rtype)
-        patient_ref = f"Patient/{patient_id}"
-        if patient_field:
-            current = body.get(patient_field)
-            if not isinstance(current, dict) or current.get("reference") != patient_ref:
-                kept = current if isinstance(current, dict) else {}
-                body[patient_field] = {**kept, "reference": patient_ref}
-                stats.patient_added += 1
+        body = _to_body(r, rtype, rid, ctx, shifts, medications)
         entries.append(
             {
-                "fullUrl": f"urn:uuid:{new_id}",
+                "fullUrl": f"urn:uuid:{body['id']}",
                 "resource": body,
-                "request": {"method": "PUT", "url": f"{rtype}/{new_id}"},
+                "request": {"method": "PUT", "url": f"{rtype}/{body['id']}"},
             }
         )
         stats.sent[rtype] += 1

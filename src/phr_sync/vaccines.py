@@ -117,6 +117,46 @@ def missing_catalog_entries(
     return list(out.values())
 
 
+def _encounter_id(imm: dict[str, Any]) -> str | None:
+    """The export id of the Encounter an Immunization points at, if any."""
+    enc_ref = (imm.get("encounter") or {}).get("reference") or ""
+    return enc_ref.split("/", 1)[1] if enc_ref.startswith("Encounter/") else None
+
+
+def _vaccination(
+    imm: dict[str, Any],
+    *,
+    source_key: str,
+    patient_id: str,
+    catalog_by_cvx: dict[str, str],
+    encounters: set[str],
+) -> dict[str, Any]:
+    """The PatientImmunizationCreate payload for one Immunization."""
+    concept = imm.get("vaccineCode") or {}
+    code = cvx_code(imm)
+    catalog_id = catalog_by_cvx.get(code) if code else None
+    enc = _encounter_id(imm)
+    status = str(imm.get("status") or "completed")
+    return {
+        "patient_id": patient_id,
+        "vaccine_catalog_id": catalog_id,
+        "examination_id": (stable_id(source_key, "Encounter", enc) if enc in encounters else None),
+        "status": status if status in _STATUS else "completed",
+        "vaccine_code": {
+            "text": _concept_text(concept) or "Vaccine",
+            "coding": concept.get("coding") or None,
+            "catalog_id": catalog_id,
+        },
+        "administered_at": _iso(imm.get("occurrenceDateTime") or imm.get("recorded")),
+        "dose_number": _dose(imm),
+        "lot_number": imm.get("lotNumber") or None,
+        "manufacturer": _display(imm.get("manufacturer")),
+        "location": _display(imm.get("location")),
+        "note": _note(imm),
+        "external_id": stable_id(source_key, "Immunization", imm["id"]),
+    }
+
+
 def to_vaccinations(
     resources: list[dict[str, Any]],
     *,
@@ -130,39 +170,17 @@ def to_vaccinations(
         for r in resources
         if r.get("resourceType") == "Encounter" and isinstance(r.get("id"), str)
     }
-    out = []
-    for r in resources:
-        if r.get("resourceType") != "Immunization" or not isinstance(r.get("id"), str):
-            continue
-        concept = r.get("vaccineCode") or {}
-        code = cvx_code(r)
-        catalog_id = catalog_by_cvx.get(code) if code else None
-        enc_ref = (r.get("encounter") or {}).get("reference") or ""
-        enc = enc_ref.split("/", 1)[1] if enc_ref.startswith("Encounter/") else None
-        status = str(r.get("status") or "completed")
-        out.append(
-            {
-                "patient_id": patient_id,
-                "vaccine_catalog_id": catalog_id,
-                "examination_id": (
-                    stable_id(source_key, "Encounter", enc) if enc in encounters else None
-                ),
-                "status": status if status in _STATUS else "completed",
-                "vaccine_code": {
-                    "text": _concept_text(concept) or "Vaccine",
-                    "coding": concept.get("coding") or None,
-                    "catalog_id": catalog_id,
-                },
-                "administered_at": _iso(r.get("occurrenceDateTime") or r.get("recorded")),
-                "dose_number": _dose(r),
-                "lot_number": r.get("lotNumber") or None,
-                "manufacturer": _display(r.get("manufacturer")),
-                "location": _display(r.get("location")),
-                "note": _note(r),
-                "external_id": stable_id(source_key, "Immunization", r["id"]),
-            }
+    return [
+        _vaccination(
+            r,
+            source_key=source_key,
+            patient_id=patient_id,
+            catalog_by_cvx=catalog_by_cvx,
+            encounters=encounters,
         )
-    return out
+        for r in resources
+        if r.get("resourceType") == "Immunization" and isinstance(r.get("id"), str)
+    ]
 
 
 def _same_instant(a: Any, b: Any) -> bool:
@@ -176,23 +194,24 @@ def _same_instant(a: Any, b: Any) -> bool:
         return False
 
 
+def _field_differs(key: str, w: Any, h: Any) -> bool:
+    """Whether one field's stored value ``h`` differs from the wanted ``w``."""
+    if key == "administered_at":
+        return not _same_instant(w, h)
+    if key == "vaccine_code":
+        hv = h or {}
+        return (w["text"], w.get("coding"), str(w.get("catalog_id") or "")) != (
+            hv.get("text"),
+            hv.get("coding"),
+            str(hv.get("catalog_id") or ""),
+        )
+    return str(w or "") != str(h or "")
+
+
 def differs(want: dict[str, Any], have: dict[str, Any]) -> bool:
     """Whether a stored vaccination differs from what phr-sync would write."""
-    for key in FIELDS:
-        if key == "vaccine_catalog_id":
-            continue  # set at create only (not in PatientImmunizationUpdate)
-        w, h = want.get(key), have.get(key)
-        if key == "administered_at":
-            if not _same_instant(w, h):
-                return True
-        elif key == "vaccine_code":
-            hv = h or {}
-            if (w["text"], w.get("coding"), str(w.get("catalog_id") or "")) != (
-                hv.get("text"),
-                hv.get("coding"),
-                str(hv.get("catalog_id") or ""),
-            ):
-                return True
-        elif str(w or "") != str(h or ""):
-            return True
-    return False
+    return any(
+        _field_differs(key, want.get(key), have.get(key))
+        for key in FIELDS
+        if key != "vaccine_catalog_id"  # set at create only (not in PatientImmunizationUpdate)
+    )
