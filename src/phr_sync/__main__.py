@@ -1,0 +1,107 @@
+"""phr-sync: YourPHR -> Health Assistant.
+
+python -m phr_sync               the service: a pass every PHR_SYNC_INTERVAL_SECONDS
+python -m phr_sync once [--force [--status]]   one pass now (--force re-sends everything,
+                                               keeping medication statuses set in Health
+                                               Assistant unless --status)
+python -m phr_sync import-fasten [--dry-run]   one-time move of Fasten's records into YourPHR
+python -m phr_sync check                       validate the settings and the doctors file
+
+Settings come from the environment (README.md, "Configuration").
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from phr_sync import __version__, fasten_import, telemetry
+from phr_sync.clients import Fasten, SyncError, YourPHR
+from phr_sync.metrics import Metrics, serve
+from phr_sync.sync import Config, locked_pass, run_forever
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="phr-sync")
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("serve", help="run a pass every interval (the default)")
+    once = sub.add_parser("once", help="run one pass now")
+    once.add_argument("--force", action="store_true", help="re-send every record")
+    once.add_argument(
+        "--status",
+        action="store_true",
+        help="with --force, also overwrite medication statuses set in Health Assistant",
+    )
+    fasten = sub.add_parser("import-fasten", help="move Fasten OnPrem's records into YourPHR")
+    fasten.add_argument("--dry-run", action="store_true", help="count, upload nothing")
+    sub.add_parser("check", help="validate the settings and the doctors file, then exit")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        stream=sys.stdout,
+    )
+    log = logging.getLogger("phr_sync")
+
+    if args.command == "import-fasten":
+        fcfg = fasten_import.FastenConfig.from_env()
+        if problems := fcfg.problems():
+            log.error("not configured: %s", "; ".join(problems))
+            return 2
+        client = Fasten(fcfg.fasten_url, verify=fcfg.fasten_verify_tls)
+        target = YourPHR(fcfg.yourphr_url)
+        try:
+            n = fasten_import.run(fcfg, dry_run=args.dry_run, fasten=client, yourphr=target)
+        except SyncError as exc:
+            log.error("import failed: %s", exc)
+            return 1
+        finally:
+            client.close()
+            target.close()
+        log.info("%s %d Fasten sources", "would move" if args.dry_run else "moved", n)
+        return 0
+
+    cfg = Config.from_env()
+    if args.command == "check":
+        if problems := cfg.problems():
+            for problem in problems:
+                log.error("not configured: %s", problem)
+            return 2
+        doctors = cfg.doctors()
+        log.info(
+            "configuration ok: %s -> %s; doctors file: %s",
+            cfg.yourphr_url,
+            cfg.ha_url,
+            f"{len(doctors)} doctors ({cfg.doctors_file})" if cfg.doctors_file else "none",
+        )
+        return 0
+    metrics = Metrics()
+    telemetry.setup(metrics)
+    if args.command == "once":
+        if args.status and not args.force:
+            parser.error("--status only applies with --force")
+        if problems := cfg.problems():
+            log.error("not configured: %s", "; ".join(problems))
+            return 2
+        try:
+            return 0 if locked_pass(cfg, metrics, force=args.force, status=args.status) else 1
+        finally:
+            telemetry.shutdown()  # flush the pass's spans and metrics before exiting
+
+    serve(metrics, cfg.metrics_port)
+    log.info(
+        "phr-sync: %s -> %s every %ds; metrics on :%d",
+        cfg.yourphr_url,
+        cfg.ha_url,
+        cfg.interval_seconds,
+        cfg.metrics_port,
+    )
+    run_forever(cfg, metrics)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
