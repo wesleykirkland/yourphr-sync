@@ -189,10 +189,8 @@ def doctor_report(
         mine: set[tuple[bool, str]] = set()
         for ref in _practitioner_refs(r):
             rid, name = directory.named(ref, "Practitioner")
-            if name:
-                mine.add((True, name))
-            elif rid:
-                mine.add((False, rid))
+            # A Practitioner reference always has an id; a name, only sometimes.
+            mine.add((True, name) if name else (False, str(rid)))
         for is_named, who in mine:
             book = named if is_named else unnamed
             tally = book.setdefault(_key(who) if is_named else who, DoctorTally(who))

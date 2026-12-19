@@ -4,5 +4,5 @@ from importlib.metadata import PackageNotFoundError, version
 
 try:
     __version__ = version("yourphr-sync")
-except PackageNotFoundError:  # run from a source tree without installing
+except PackageNotFoundError:  # pragma: no cover - run from a source tree without installing
     __version__ = "0.0.0"

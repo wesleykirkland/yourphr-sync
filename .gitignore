@@ -225,3 +225,5 @@ __marimo__/
 # yourphr-sync: local state and your own doctors file describe your records.
 .phr-sync-state/
 doctors.toml
+coverage.xml
+release-notes.md

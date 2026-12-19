@@ -8,29 +8,102 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# This repository uses SHA-256 object ids. actions/checkout initialises a SHA-1
+# repository and cannot fetch them ("couldn't find remote ref"), so each job
+# checks out with git itself, which detects the object format.
+
 jobs:
-  test:
+  check:
+    name: Lint, test (100% coverage), Codecov, SonarCloud
+    runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - name: Checkout (SHA-256 repository, full history for SonarCloud)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach "${GITHUB_SHA}"
+
+      - name: mise bootstrap (tools + .venv)
+        uses: jdx/mise-action@v5
+        timeout-minutes: 3
+        with:
+          version: 2026.12.14
+          bootstrap: true
+          # Only this repo's setup - never [bootstrap] parts from the runner image.
+          bootstrap_args: --only tools,task
+
+      - name: mise run lint
+        run: mise run lint
+
+      - name: mise run test
+        run: mise run test
+
+      - name: Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          files: coverage.xml
+          token: ${{ secrets.CODECOV_TOKEN }}
+          # Strict once the token is set; until then an upload problem does not fail CI.
+          fail_ci_if_error: ${{ secrets.CODECOV_TOKEN != '' }}
+
+      - name: SonarCloud
+        # Not on pull requests from forks, which get no secrets.
+        if: env.SONAR_TOKEN != ''
+        uses: SonarSource/sonarqube-scan-action@v9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  python:
+    name: Tests on Python ${{ matrix.python }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.12", "3.13", "3.14"]
+        python: ["3.12", "3.13"]
+    env:
+      # Overrides mise.toml's pin for this job only (the image uses the pin).
+      MISE_PYTHON_VERSION: ${{ matrix.python }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach FETCH_HEAD
+      - uses: jdx/mise-action@v5
+        timeout-minutes: 3
         with:
-          python-version: ${{ matrix.python }}
-      - run: uv sync --frozen
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pytest -q
+          version: 2026.12.14
+          bootstrap: true
+          bootstrap_args: --only tools,task
+      - run: mise run test
 
   image:
+    name: Image builds and runs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach FETCH_HEAD
+      - uses: jdx/mise-action@v5
+        timeout-minutes: 3
         with:
-          context: .
-          push: false
-          tags: yourphr-sync:ci
+          version: 2026.12.14
+          install_args: python uv
+      - uses: docker/setup-buildx-action@v4
+      - name: mise run image
+        run: mise run image
+      - name: Smoke test
+        run: |
+          docker run --rm yourphr-sync:dev --version
+          # Unconfigured: `check` names what is missing and exits 2.
+          set +e; docker run --rm yourphr-sync:dev check; test $? -eq 2

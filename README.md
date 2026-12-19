@@ -1,5 +1,9 @@
 # yourphr-sync
 
+[![ci](https://github.com/wesleykirkland/yourphr-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/wesleykirkland/yourphr-sync/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/wesleykirkland/yourphr-sync/graph/badge.svg)](https://codecov.io/gh/wesleykirkland/yourphr-sync)
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=wesleykirkland_yourphr-sync&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=wesleykirkland_yourphr-sync)
+
 `phr-sync` carries a person's health records from [YourPHR](https://github.com/jwilleke/yourphr)
 (the community continuation of Fasten OnPrem, which pulls records from patient portals over
 SMART on FHIR) into [Health Assistant](https://github.com/health-assistant-io/health-assistant),
@@ -193,7 +197,7 @@ credentials; `FASTEN_VERIFY_TLS=false` for a self-signed certificate. Run `--dry
 ## Running from source
 
 ```bash
-uv sync
+mise bootstrap --only tools,task     # Python + uv from mise.toml, then .venv
 YOURPHR_URL=https://yourphr.example.com HA_URL=https://health.example.com \
 PHR_SYNC_STATE_DIR=.phr-sync-state ... uv run phr-sync once
 ```
@@ -221,14 +225,41 @@ It writes to the real Health Assistant. Stop the service first, so the two do no
 
 ## Development
 
+[mise](https://mise.jdx.dev) pins the toolchain (Python, uv, actionlint) in `mise.toml`, and
+CI runs the same tasks:
+
 ```bash
-uv sync
-uv run ruff check . && uv run ruff format --check .
-uv run pytest
+mise bootstrap --only tools,task   # tools, then .venv from uv.lock
+mise run check                     # ruff, actionlint, tests at 100% branch coverage
+mise run image                     # the image, built with the pinned Python and uv
 ```
 
-The tests use synthetic records only. Keep it that way: no real names, ids, providers or
-medications in fixtures, issues or logs you paste.
+Coverage is held at 100% (lines and branches); `mise run test` fails below it, and Codecov and
+SonarCloud report it on every PR. The tests use synthetic records only. Keep it that way: no real
+names, ids, providers or medications in fixtures, issues or logs you paste.
+
+### Pull requests and releases
+
+PRs are squash-merged, and the PR title becomes the commit on `main`, so **a PR title must be a
+[Conventional Commit](https://www.conventionalcommits.org/)** (checked on every PR):
+`feat: ...`, `fix(visits): ...`, `docs: ...`; `feat!: ...` (or a `BREAKING CHANGE:` footer) for
+a breaking change.
+
+A release is run by hand: **Actions → release → Run workflow** on `main`. It computes the
+version from the commits since the last tag (`scripts/release.py`; `mise run release:next`
+previews it):
+
+| Since the last release | Bump |
+|---|---|
+| a breaking change | major (minor while the version is 0.x) |
+| `feat` | minor |
+| `fix`, `perf`, `revert` | patch |
+| only `docs`, `test`, `ci`, `build`, `chore`, `refactor`, `style` | no release |
+
+It then publishes `ghcr.io/wesleykirkland/yourphr-sync:X.Y.Z` (and `X.Y`, `latest`) for amd64
+and arm64, tags `vX.Y.Z`, and writes the GitHub release with notes grouped from those commits.
+A version can be given instead of computed (it must be later than the last tag), and a dry run
+builds without publishing.
 
 ## License
 

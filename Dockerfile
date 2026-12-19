@@ -1,9 +1,16 @@
 # yourphr-sync: YourPHR -> Health Assistant. See README.md.
-FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+# Build with `mise run image`: it passes mise.toml's Python and uv pins (a test keeps
+# these defaults equal to them) and VERSION, which a release sets from its tag.
+ARG PYTHON_VERSION=3.14.3
+ARG UV_VERSION=0.14.0
 
-FROM python:3.14-slim AS build
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
+FROM python:${PYTHON_VERSION}-slim AS build
+ARG VERSION=0.0.0.dev0
 COPY --from=uv /uv /usr/local/bin/uv
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
+    SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 WORKDIR /app
 # Dependencies first (cached across source changes), exactly as uv.lock pins them.
 COPY pyproject.toml uv.lock README.md LICENSE ./
@@ -11,11 +18,13 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 
-FROM python:3.14-slim
+FROM python:${PYTHON_VERSION}-slim
+ARG VERSION=0.0.0.dev0
 LABEL org.opencontainers.image.title="yourphr-sync" \
       org.opencontainers.image.description="Carries health records from YourPHR into Health Assistant" \
       org.opencontainers.image.source="https://github.com/wesleykirkland/yourphr-sync" \
-      org.opencontainers.image.licenses="GPL-3.0-only"
+      org.opencontainers.image.licenses="GPL-3.0-only" \
+      org.opencontainers.image.version="${VERSION}"
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin phrsync \
     && mkdir -p /state && chown 10001:10001 /state
 COPY --from=build /app/.venv /app/.venv
