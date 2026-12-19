@@ -1,0 +1,37 @@
+# phr-sync doctors file (PHR_SYNC_DOCTORS_FILE). Copy it outside this repository:
+# it describes the people in YOUR records. Everything below is made up.
+#
+# One [[doctor]] table per person:
+#   name     the one name Health Assistant shows for them (required)
+#   ids      Practitioner ids as the provider writes them ("Practitioner/" optional)
+#   aliases  names a provider writes for them; each is replaced by `name`
+#   source   optional: only for sources whose FHIR base URL contains this text
+# Give at least one of ids / aliases. Matching ignores case and spacing.
+#
+# What to fill in: each pass logs, per source, the Practitioner ids nothing names,
+# most visits first ("N Practitioner ids with no name (add them to the doctors
+# file): ..."), and the names it did find, so you can spot one doctor spelled
+# several ways. The file is read at the start of every pass; check an edit with
+# `phr-sync check`.
+
+# athenahealth names nobody on a visit: map its ids. The prefix (a-12345) is the
+# practice, so these are unique enough to leave unscoped.
+[[doctor]]
+name = "Jane Smith, MD"
+ids = ["a-12345.Provider-678"]
+aliases = [
+  "SMITH, JANE MD",
+  "S., JANE L MD",
+  "S.,Smith Jane Smith MD",
+]
+
+# One person, several spellings across providers, no ids needed.
+[[doctor]]
+name = "Robert Lee, DPM"
+aliases = ["ROBERT LEE, DPM", "L.,Lee ROBERT LEE DPM"]
+
+# A bare numeric id is only unique within one EHR: scope it to that source.
+[[doctor]]
+name = "Maria Garcia, PT"
+ids = ["4021"]
+source = "fhir.example-ehr.com"

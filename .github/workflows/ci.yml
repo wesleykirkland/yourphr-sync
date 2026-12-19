@@ -1,0 +1,114 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# This repository uses SHA-256 object ids. actions/checkout initialises a SHA-1
+# repository and cannot fetch them ("couldn't find remote ref"), so each job
+# checks out with git itself, which detects the object format.
+
+jobs:
+  check:
+    name: Lint, test (100% coverage), Codecov, SonarCloud
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: mise bootstrap (tools + .venv)
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        timeout-minutes: 3
+        with:
+          version: 2026.12.14
+          bootstrap: true
+          # Only this repo's setup - never [bootstrap] parts from the runner image.
+          bootstrap_args: --only tools,task
+
+      - name: mise run lint
+        run: mise run lint
+
+      - name: mise run test
+        run: mise run test
+
+      - name: Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage.xml
+          token: ${{ secrets.CODECOV_TOKEN }}
+          # Strict once the token is set; until then an upload problem does not fail CI.
+          fail_ci_if_error: ${{ secrets.CODECOV_TOKEN != '' }}
+
+      - name: SonarCloud
+        # Not on pull requests from forks, which get no secrets.
+        if: env.SONAR_TOKEN != ''
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  python:
+    name: Tests on Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    env:
+      # Overrides mise.toml's pin for this job only (the image uses the pin).
+      MISE_PYTHON_VERSION: ${{ matrix.python }}
+    steps:
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach FETCH_HEAD
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        timeout-minutes: 3
+        with:
+          version: 2026.12.14
+          bootstrap: true
+          bootstrap_args: --only tools,task
+      - run: mise run test
+
+  image:
+    name: Image builds and runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach FETCH_HEAD
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        timeout-minutes: 3
+        with:
+          version: 2026.12.14
+          install_args: python uv
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: mise run image
+        run: mise run image
+      - name: Smoke test
+        run: |
+          # By image id: exactly what was just built.
+          image=$(docker image inspect --format '{{.Id}}' yourphr-sync:dev)
+          docker run --rm "${image}" --version
+          # Unconfigured: `check` names what is missing and exits 2.
+          set +e; docker run --rm "${image}" check; test $? -eq 2

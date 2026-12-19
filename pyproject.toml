@@ -1,0 +1,70 @@
+[project]
+name = "yourphr-sync"
+# From the git tag (hatch-vcs); the image build passes it in (Dockerfile ARG VERSION).
+dynamic = ["version"]
+description = "Carries a person's health records from YourPHR into Health Assistant, incrementally and idempotently."
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+keywords = ["fhir", "health-records", "yourphr", "fasten", "health-assistant", "smart-on-fhir"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: POSIX",
+  "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+  "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
+dependencies = [
+  "httpx>=0.28",
+  "opentelemetry-exporter-otlp-proto-http>=1.38",
+  "opentelemetry-instrumentation-httpx>=0.59b0",
+  "opentelemetry-sdk>=1.38",
+]
+
+[project.urls]
+Source = "https://github.com/wesleykirkland/yourphr-sync"
+Issues = "https://github.com/wesleykirkland/yourphr-sync/issues"
+
+[project.scripts]
+phr-sync = "phr_sync.__main__:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.4",
+  "pytest-cov>=7.1.0",
+  "ruff>=0.12",
+]
+
+[build-system]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.5"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "0.0.0"
+
+[tool.hatch.version.raw-options]
+git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v[0-9]*"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/phr_sync"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+
+[tool.coverage.run]
+branch = true
+source = ["phr_sync", "scripts"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+skip_covered = true

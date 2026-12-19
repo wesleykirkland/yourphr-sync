@@ -1,0 +1,49 @@
+# Toolchain + tasks shared by CI and workstations (https://mise.jdx.dev).
+#
+#   mise bootstrap --only tools,task   # python + uv below, then the bootstrap task
+#   mise run check                     # lint + tests (100% coverage), as CI runs them
+#
+# CI runs the same `mise bootstrap` (jdx/mise-action, bootstrap: true) and the same
+# tasks, so a workstation and a runner reach the same state the same way. The
+# Dockerfile takes these pins as build args (`mise run image`); a test keeps its
+# defaults equal to them.
+
+[tools]
+python = "3.14.3"
+uv = "0.14.0"
+arbitre = "3.1.0"     # GitHub Actions linter (actionlint's maintained fork, zizmor's security rules)
+shellcheck = "0.11.0"  # arbitre checks each run: script with it
+
+[env]
+# uv uses mise's Python, never a download of its own.
+UV_PYTHON_DOWNLOADS = "never"
+
+[tasks.bootstrap]
+alias = "setup"
+description = "Create .venv with phr-sync and its locked dependencies"
+run = "uv sync --frozen"
+
+[tasks.lint]
+description = "ruff check + format check, arbitre on the workflows"
+run = [
+  "uv run --frozen ruff check .",
+  "uv run --frozen ruff format --check .",
+  "arbitre",
+]
+
+[tasks.test]
+description = "Tests with branch coverage (fails under 100%); writes coverage.xml"
+run = "uv run --frozen pytest -q --cov --cov-report=term --cov-report=xml"
+
+[tasks.check]
+description = "Everything CI checks: lint, then tests"
+depends = ["lint"]
+run = "mise run test"
+
+[tasks.image]
+description = "Build the image with the pinned Python and uv; extra args go to docker buildx build (e.g. --push -t ...)"
+run = "bash scripts/build-image.sh"
+
+[tasks."release:next"]
+description = "The next version from Conventional Commits since the last tag (scripts/release.py)"
+run = "uv run --frozen python scripts/release.py next"
