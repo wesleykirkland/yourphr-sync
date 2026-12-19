@@ -464,3 +464,63 @@ def test_a_scoped_conflict_names_its_source() -> None:
     assert caught.value.problems == [
         "doctors file: '1' is given to both 'A' and 'B' (source 'ehr')"
     ]
+
+
+_LONG = "Take one tablet by mouth " + "x" * 280
+
+
+@pytest.mark.parametrize(
+    ("rtype", "key"),
+    [("MedicationRequest", "dosageInstruction"), ("MedicationStatement", "dosage")],
+)
+@pytest.mark.parametrize(
+    ("note", "expected_notes"),
+    [
+        (None, [{"text": f"Dosage: {_LONG}"}]),
+        (
+            [{"text": "Started at the visit", "authorString": "x"}, {"text": "second"}],
+            [
+                {"text": f"Started at the visit\n\nDosage: {_LONG}", "authorString": "x"},
+                {"text": "second"},
+            ],
+        ),
+        ([{"authorString": "x"}], [{"authorString": "x", "text": f"Dosage: {_LONG}"}]),
+        (["not a note"], [{"text": f"Dosage: {_LONG}"}, "not a note"]),
+    ],
+)
+def test_a_dosage_too_long_to_store_is_shortened_and_kept_on_the_note(
+    rtype: str, key: str, note: list | None, expected_notes: list
+) -> None:
+    res = {
+        "resourceType": rtype,
+        "id": "m1",
+        "status": "active",
+        "medicationCodeableConcept": {"text": "Example"},
+        key: [{"text": _LONG}, {"text": "second dosage"}],
+    }
+    if note is not None:
+        res["note"] = note
+    (entry,), _ = transform.to_ha_entries([res], source_key="k", patient_id="p")
+    body = entry["resource"]
+    assert len(body[key][0]["text"]) == 255
+    assert body[key][0]["text"].endswith("\u2026")
+    assert body[key][1] == {"text": "second dosage"}
+    assert body["note"] == expected_notes
+
+
+@pytest.mark.parametrize(
+    "dosages",
+    [None, [], ["text only"], [{}], [{"text": 7}], [{"text": "x" * 255}]],
+)
+def test_a_dosage_that_fits_is_left_alone(dosages: list | None) -> None:
+    res = {
+        "resourceType": "MedicationRequest",
+        "id": "m1",
+        "status": "active",
+        "medicationCodeableConcept": {"text": "Example"},
+    }
+    if dosages is not None:
+        res["dosageInstruction"] = dosages
+    (entry,), _ = transform.to_ha_entries([res], source_key="k", patient_id="p")
+    assert entry["resource"].get("dosageInstruction") == dosages
+    assert "note" not in entry["resource"]

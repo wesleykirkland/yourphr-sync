@@ -557,7 +557,7 @@ def _write_events(
         meta = event["event_metadata"]
         have = by_key.get(meta["phr_sync_key"])
         if have is None:
-            ha.create_event(event)
+            _create_event(ha, event)
             written += 1
         elif (have.get("event_metadata") or {}).get("phr_sync_digest") != meta["phr_sync_digest"]:
             ha.update_event(
@@ -566,6 +566,26 @@ def _write_events(
             )
             written += 1
     return written
+
+
+def _create_event(ha: HealthAssistant, event: dict[str, Any]) -> None:
+    """Creates an event, its coding in a second call.
+
+    Health Assistant 0.17.1 saves a new event that has a coding_system, then fails
+    serialising it (clinical_event.py to_dict, `self.coding_system.value` on the
+    plain string the request carried): HTTP 500 after the commit. An update reloads
+    the row first and answers normally. So the event is created without its coding
+    and without its digest, then updated with everything: if that update fails, the
+    next pass sees no digest and sends it again.
+    """
+    if not event.get("coding_system"):
+        ha.create_event(event)
+        return
+    meta = {k: v for k, v in event["event_metadata"].items() if k != "phr_sync_digest"}
+    event_id = ha.create_event(
+        {**event, "coding_system": None, "code": None, "event_metadata": meta}
+    )
+    ha.update_event(event_id, {k: v for k, v in event.items() if k != "patient_id"})
 
 
 def _is_retired_event(event: dict[str, Any], key: str) -> bool:

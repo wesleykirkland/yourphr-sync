@@ -14,6 +14,37 @@ import httpx
 
 TIMEOUT = httpx.Timeout(30.0, read=300.0)
 
+# Methods that may be sent twice with the same result.
+_IDEMPOTENT = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+
+class _RetryStale(httpx.BaseTransport):
+    """Sends an idempotent request once more when its connection dies under it.
+
+    A server that fails after answering (Health Assistant 0.17.1 raises after some
+    500s) closes the kept-alive connection, and the next request reused from the
+    pool reads a reset. The pool drops that connection, so the second try opens a
+    new one. A POST is not retried: it may already have been applied.
+    """
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self.inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        try:
+            return self.inner.handle_request(request)
+        except (httpx.ReadError, httpx.RemoteProtocolError):
+            if request.method not in _IDEMPOTENT:
+                raise
+            return self.inner.handle_request(request)
+
+    def close(self) -> None:
+        self.inner.close()
+
+
+def _transport(transport: httpx.BaseTransport | None, verify: bool = True) -> _RetryStale:
+    return _RetryStale(transport or httpx.HTTPTransport(verify=verify))
+
 
 class SyncError(RuntimeError):
     """A failure worth logging and retrying on the next pass."""
@@ -39,7 +70,9 @@ class YourPHR:
     """YourPHR's own API, as the account that owns the records (records are per user)."""
 
     def __init__(self, base_url: str, *, transport: httpx.BaseTransport | None = None) -> None:
-        self.http = httpx.Client(base_url=base_url, timeout=TIMEOUT, transport=transport)
+        self.http = httpx.Client(
+            base_url=base_url, timeout=TIMEOUT, transport=_transport(transport)
+        )
 
     def sign_in(self, username: str, password: str) -> None:
         # A session is at most 12 h, so the sync signs in on every pass. YourPHR
@@ -107,7 +140,7 @@ class HealthAssistant:
         self.http = httpx.Client(
             base_url=base_url,
             timeout=TIMEOUT,
-            transport=transport,
+            transport=_transport(transport),
             headers=headers,
         )
         if token:
@@ -164,10 +197,18 @@ class HealthAssistant:
             if len(page) < 200:
                 return out
 
-    def create_event(self, event: dict[str, Any]) -> None:
+    def create_event(self, event: dict[str, Any]) -> str:
+        """Creates the event; returns its id."""
         r = self.http.post("/api/v1/clinical-events", json=event)
         if r.status_code >= 400:
             raise _fail("Health Assistant event create", r)
+        try:
+            event_id = r.json().get("id")
+        except (ValueError, AttributeError) as exc:
+            raise SyncError("Health Assistant event create: response is not JSON") from exc
+        if not event_id:
+            raise SyncError("Health Assistant event create: no id in the response")
+        return str(event_id)
 
     def update_event(self, event_id: str, fields: dict[str, Any]) -> None:
         r = self.http.put(f"/api/v1/clinical-events/{event_id}", json=fields)
@@ -328,7 +369,7 @@ class Fasten:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.http = httpx.Client(
-            base_url=base_url, timeout=TIMEOUT, verify=verify, transport=transport
+            base_url=base_url, timeout=TIMEOUT, transport=_transport(transport, verify)
         )
 
     def use_token(self, token: str) -> None:
