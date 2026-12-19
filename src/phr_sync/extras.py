@@ -22,7 +22,6 @@ note reads like an inline one. Those YourPHR could not fetch are counted, not se
 from __future__ import annotations
 
 import base64
-import binascii
 import copy
 import hashlib
 import html
@@ -65,8 +64,10 @@ _ACTIVE = {"active", "in-progress", "on-hold", "draft", "requested", "preparatio
 # FHIR system -> Health Assistant coding-system registry id (app/core/coding_systems.py).
 # v0.12.2 knew only loinc/snomed; since v0.15 the event schema validates against
 # the registry, so any of these is accepted. A system not listed is not sent.
+# The keys are canonical system URIs, matched as strings and never fetched: FHIR
+# defines them with http://, so they stay http://.
 _CODING_SYSTEMS = {
-    "http://loinc.org": "loinc",
+    "http://loinc.org": "loinc",  # NOSONAR: an identifier, not a URL to fetch
     "http://snomed.info/sct": "snomed",
     "http://hl7.org/fhir/sid/icd-10-cm": "icd10cm",
     "http://hl7.org/fhir/sid/icd-10": "icd10",
@@ -87,24 +88,24 @@ class _Text(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
-        self._skip = 0
+        self._skip_depth = 0  # inside how many _SKIP elements
 
     def handle_starttag(self, tag: str, attrs: Any) -> None:
         if tag in self._SKIP:
-            self._skip += 1
+            self._skip_depth += 1
         elif tag in self._BLOCK:
             self.parts.append("\n")
         elif tag in ("td", "th"):
             self.parts.append("  ")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in self._SKIP and self._skip:
-            self._skip -= 1
+        if tag in self._SKIP and self._skip_depth:
+            self._skip_depth -= 1
         elif tag in self._BLOCK:
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
-        if not self._skip:
+        if not self._skip_depth:
             self.parts.append(data)
 
 
@@ -117,28 +118,29 @@ def html_to_text(markup: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
+_NOTE_TYPES = ("text/html", "text/plain", "text/xml")
+
+
+def _attachment_text(att: dict[str, Any]) -> str | None:
+    """The readable text of one inline text attachment, or None."""
+    data = att.get("data")
+    ctype = (att.get("contentType") or "").split(";")[0].strip()
+    if not isinstance(data, str) or ctype not in _NOTE_TYPES:
+        return None
+    try:
+        raw = base64.b64decode(data, validate=False).decode("utf-8", errors="replace")
+    except ValueError:  # binascii.Error included
+        return None
+    return raw.strip() if ctype == "text/plain" else html_to_text(raw)
+
+
 def note_text(doc: dict[str, Any]) -> str | None:
     """The readable text of a DocumentReference's inline attachments, if any."""
-    out = []
-    for content in doc.get("content") or []:
-        att = (content or {}).get("attachment") or {}
-        data, ctype = (
-            att.get("data"),
-            (att.get("contentType") or "").split(";")[0].strip(),
-        )
-        if not isinstance(data, str) or ctype not in (
-            "text/html",
-            "text/plain",
-            "text/xml",
-        ):
-            continue
-        try:
-            raw = base64.b64decode(data, validate=False).decode("utf-8", errors="replace")
-        except (binascii.Error, ValueError):
-            continue
-        text = raw.strip() if ctype == "text/plain" else html_to_text(raw)
-        if text:
-            out.append(text)
+    texts = (
+        _attachment_text((content or {}).get("attachment") or {})
+        for content in doc.get("content") or []
+    )
+    out = [text for text in texts if text]
     if not out:
         return None
     joined = "\n\n".join(out)
@@ -176,22 +178,31 @@ class ExtrasStats:
         self.events: Counter = Counter()
 
 
-def attach_notes(resources: list[dict[str, Any]], stats: ExtrasStats) -> list[dict[str, Any]]:
-    """The export with each visit's text notes stored on a copy of its Encounter."""
-    encounters = {
+def _encounter_ids(resources: list[dict[str, Any]]) -> set[str]:
+    return {
         r["id"]
         for r in resources
         if r.get("resourceType") == "Encounter" and isinstance(r.get("id"), str)
     }
+
+
+def _has_unreachable(doc: dict[str, Any]) -> bool:
+    """A URL with no bytes: YourPHR has not fetched it (or cannot; documents.py)."""
+    return any(
+        att.get("url") and not att.get("data")
+        for att in (((c or {}).get("attachment") or {}) for c in doc.get("content") or [])
+    )
+
+
+def _visit_notes(
+    resources: list[dict[str, Any]], encounters: set[str], stats: ExtrasStats
+) -> dict[str, list[tuple[str, str]]]:
+    """Each visit's text notes, as (date, heading and text), by Encounter id."""
     notes: dict[str, list[tuple[str, str]]] = {}
     for r in resources:
         if r.get("resourceType") != "DocumentReference":
             continue
-        # A URL with no bytes: YourPHR has not fetched it (or cannot; documents.py).
-        if any(
-            att.get("url") and not att.get("data")
-            for att in (((c or {}).get("attachment") or {}) for c in r.get("content") or [])
-        ):
+        if _has_unreachable(r):
             stats.attachments_unreachable += 1
         text = note_text(r)
         if text is None:
@@ -199,6 +210,12 @@ def attach_notes(resources: list[dict[str, Any]], stats: ExtrasStats) -> list[di
         enc = _note_encounter(r, encounters)
         if enc:
             notes.setdefault(enc, []).append(((r.get("date") or ""), f"{_note_heading(r)}\n{text}"))
+    return notes
+
+
+def attach_notes(resources: list[dict[str, Any]], stats: ExtrasStats) -> list[dict[str, Any]]:
+    """The export with each visit's text notes stored on a copy of its Encounter."""
+    notes = _visit_notes(resources, _encounter_ids(resources), stats)
     out = []
     for r in resources:
         if r.get("resourceType") == "Encounter" and r.get("id") in notes:
@@ -262,43 +279,73 @@ def _main_concept(r: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _family_title(r: dict[str, Any], label: str) -> str:
+    who = _concept_text(r.get("relationship")) or "relative"
+    conditions = [_concept_text(c.get("code")) for c in r.get("condition") or []]
+    what = ", ".join(c for c in conditions if c)
+    return f"{label}: {who}" + (f": {what}" if what else "")
+
+
+def _care_team_title(r: dict[str, Any], label: str) -> str:
+    return f"{label}: {r.get('name') or _concept_text(_main_concept(r)) or 'team'}"
+
+
+def _location_name(r: dict[str, Any]) -> str | None:
+    """The display of the first Location among an Appointment's participants."""
+    actors = ((p.get("actor") or {}) for p in r.get("participant") or [] if isinstance(p, dict))
+    return next(
+        (
+            a["display"]
+            for a in actors
+            if str(a.get("reference", "")).startswith("Location/") and a.get("display")
+        ),
+        None,
+    )
+
+
+def _appointment_title(r: dict[str, Any], label: str) -> str:
+    what = next(
+        (t for t in (_concept_text(c) for c in r.get("serviceType") or []) if t),
+        _concept_text(r.get("appointmentType")) or r.get("description") or "visit",
+    )
+    where = _location_name(r)
+    status = str(r.get("status") or "").lower()
+    flag = {"cancelled": " (cancelled)", "noshow": " (no-show)"}.get(status, "")
+    return f"{label}: {what}" + (f" at {where}" if where else "") + flag
+
+
+def _coverage_title(r: dict[str, Any], label: str) -> str:
+    payors = [p.get("display") for p in r.get("payor") or [] if isinstance(p, dict)]
+    plan = next((p for p in payors if p), None) or _concept_text(r.get("type"))
+    return f"{label}: {plan or 'plan'}"
+
+
+def _questionnaire_title(r: dict[str, Any], label: str) -> str:
+    q = r.get("questionnaire")
+    return f"{label}: {q.rsplit('/', 1)[-1] if isinstance(q, str) else 'response'}"
+
+
+def _note_title(r: dict[str, Any], label: str) -> str:
+    return f"{label}: {_note_heading(r)}"
+
+
+# Event types whose title is not "<label>: <main concept>".
+_TITLES = {
+    "FamilyMemberHistory": _family_title,
+    "CareTeam": _care_team_title,
+    "Appointment": _appointment_title,
+    "Coverage": _coverage_title,
+    "QuestionnaireResponse": _questionnaire_title,
+    "DocumentReference": _note_title,
+}
+
+
 def _title(r: dict[str, Any]) -> str:
     rtype = r["resourceType"]
     label = EVENT_TYPES[rtype]
-    if rtype == "FamilyMemberHistory":
-        who = _concept_text(r.get("relationship")) or "relative"
-        conditions = [_concept_text(c.get("code")) for c in r.get("condition") or []]
-        what = ", ".join(c for c in conditions if c)
-        return f"{label}: {who}" + (f": {what}" if what else "")
-    if rtype == "CareTeam":
-        return f"{label}: {r.get('name') or _concept_text(_main_concept(r)) or 'team'}"
-    if rtype == "Appointment":
-        what = next(
-            (t for t in (_concept_text(c) for c in r.get("serviceType") or []) if t),
-            _concept_text(r.get("appointmentType")) or r.get("description") or "visit",
-        )
-        where = next(
-            (
-                (p.get("actor") or {}).get("display")
-                for p in r.get("participant") or []
-                if isinstance(p, dict)
-                and str((p.get("actor") or {}).get("reference", "")).startswith("Location/")
-                and (p.get("actor") or {}).get("display")
-            ),
-            None,
-        )
-        status = str(r.get("status") or "").lower()
-        flag = {"cancelled": " (cancelled)", "noshow": " (no-show)"}.get(status, "")
-        return f"{label}: {what}" + (f" at {where}" if where else "") + flag
-    if rtype == "Coverage":
-        payors = [p.get("display") for p in r.get("payor") or [] if isinstance(p, dict)]
-        plan = next((p for p in payors if p), None) or _concept_text(r.get("type"))
-        return f"{label}: {plan or 'plan'}"
-    if rtype == "QuestionnaireResponse":
-        q = r.get("questionnaire")
-        return f"{label}: {q.rsplit('/', 1)[-1] if isinstance(q, str) else 'response'}"
-    if rtype == "DocumentReference":
-        return f"{label}: {_note_heading(r)}"
+    make = _TITLES.get(rtype)
+    if make is not None:
+        return make(r, label)
     return f"{label}: {_concept_text(_main_concept(r)) or rtype}"
 
 
@@ -324,26 +371,27 @@ def _displays(node: Any, out: list[str], depth: int = 0) -> None:
             _displays(item, out, depth + 1)
 
 
+def _answer_value(v: Any) -> str | None:
+    return (_concept_text(v) or v.get("display")) if isinstance(v, dict) else str(v)
+
+
+def _walk_answers(items: Any, lines: list[str]) -> None:
+    """Append "question: answers" for each answered item, nested answers' items first."""
+    for item in items or []:
+        answers = []
+        for a in item.get("answer") or []:
+            answers += [_answer_value(v) for k, v in a.items() if k.startswith("value")]
+            _walk_answers(a.get("item"), lines)
+        if answers:
+            lines.append(
+                f"{item.get('text') or item.get('linkId')}: {', '.join(filter(None, answers))}"
+            )
+        _walk_answers(item.get("item"), lines)
+
+
 def _qr_answers(r: dict[str, Any]) -> list[str]:
     lines: list[str] = []
-
-    def walk(items: Any) -> None:
-        for item in items or []:
-            answers = []
-            for a in item.get("answer") or []:
-                for k, v in a.items():
-                    if k.startswith("value"):
-                        answers.append(
-                            _concept_text(v) or v.get("display") if isinstance(v, dict) else str(v)
-                        )
-                walk(a.get("item"))
-            if answers:
-                lines.append(
-                    f"{item.get('text') or item.get('linkId')}: {', '.join(filter(None, answers))}"
-                )
-            walk(item.get("item"))
-
-    walk(r.get("item"))
+    _walk_answers(r.get("item"), lines)
     return lines
 
 
@@ -362,24 +410,76 @@ _PEOPLE: dict[str, tuple[tuple[str, str | None, str], ...]] = {
 }
 
 
+def _is_practitioner(ref: Any) -> bool:
+    return isinstance(ref, dict) and str(ref.get("reference", "")).startswith("Practitioner/")
+
+
+def _names(
+    r: dict[str, Any], fld: str, inner: str | None, directory: visits.Directory
+) -> list[str]:
+    """The distinct Practitioner names in one of an event's people fields."""
+    value = r.get(fld)
+    names: list[str] = []
+    for item in value if isinstance(value, list) else [value]:
+        ref = item.get(inner) if inner and isinstance(item, dict) else item
+        if r["resourceType"] == "Appointment" and not _is_practitioner(ref):
+            continue  # rooms and devices are participants too, named but not people
+        name = directory.named(ref, "Practitioner")[1]
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def _people(r: dict[str, Any], directory: visits.Directory) -> list[str]:
     """Labelled names of the Practitioners an event names (visits.Directory: the
     exported Practitioner's name, else the reference's display)."""
     lines = []
     for fld, inner, label in _PEOPLE.get(r["resourceType"], ()):
-        value = r.get(fld)
-        names: list[str] = []
-        for item in value if isinstance(value, list) else [value]:
-            ref = item.get(inner) if inner and isinstance(item, dict) else item
-            if r["resourceType"] == "Appointment" and not str(
-                ref.get("reference", "") if isinstance(ref, dict) else ""
-            ).startswith("Practitioner/"):
-                continue  # rooms and devices are participants too, named but not people
-            name = directory.named(ref, "Practitioner")[1]
-            if name and name not in names:
-                names.append(name)
+        names = _names(r, fld, inner, directory)
         if names:
             lines.append(f"{label}: {', '.join(names)}")
+    return lines
+
+
+# Appointment fields the description labels itself, kept out of the display walk.
+_APPOINTMENT_SAID = ("comment", "cancelationReason", "patientInstruction")
+
+
+def _appointment_lines(r: dict[str, Any]) -> list[str]:
+    """Plain strings and a reason the display walk would list unlabelled."""
+    lines = []
+    reason = _concept_text(r.get("cancelationReason"))
+    if reason:
+        lines.append(f"Cancelled: {reason}")
+    for fld, label in (
+        ("comment", "Comment"),
+        ("patientInstruction", "Instructions"),
+    ):
+        if isinstance(r.get(fld), str) and r[fld].strip():
+            lines.append(f"{label}: {r[fld].strip()}")
+    return lines
+
+
+def _record_lines(r: dict[str, Any], directory: visits.Directory) -> list[str]:
+    """People, appointment details, then the record's other displays not in its title."""
+    rtype = r["resourceType"]
+    people = {fld for fld, _, _ in _PEOPLE.get(rtype, ())}
+    lines = _people(r, directory)
+    said: tuple[str, ...] = ()
+    if rtype == "Appointment":
+        said = _APPOINTMENT_SAID
+        lines.extend(_appointment_lines(r))
+    seen: list[str] = []
+    _displays(
+        {
+            k: v
+            for k, v in r.items()
+            if k not in ("subject", "patient", "beneficiary", *people, *said)
+        },
+        seen,
+    )
+    title = _title(r)
+    lines.extend(dict.fromkeys(s for s in seen if s not in title))
     return lines
 
 
@@ -395,32 +495,7 @@ def _description(r: dict[str, Any], directory: visits.Directory | None = None) -
     elif rtype == "QuestionnaireResponse":
         lines.extend(_qr_answers(r))
     else:
-        people = {fld for fld, _, _ in _PEOPLE.get(rtype, ())}
-        lines.extend(_people(r, directory or visits.Directory()))
-        said: tuple[str, ...] = ()
-        if rtype == "Appointment":
-            # Plain strings and a reason the display walk would list unlabelled.
-            said = ("comment", "cancelationReason", "patientInstruction")
-            reason = _concept_text(r.get("cancelationReason"))
-            if reason:
-                lines.append(f"Cancelled: {reason}")
-            for fld, label in (
-                ("comment", "Comment"),
-                ("patientInstruction", "Instructions"),
-            ):
-                if isinstance(r.get(fld), str) and r[fld].strip():
-                    lines.append(f"{label}: {r[fld].strip()}")
-        seen: list[str] = []
-        _displays(
-            {
-                k: v
-                for k, v in r.items()
-                if k not in ("subject", "patient", "beneficiary", *people, *said)
-            },
-            seen,
-        )
-        title = _title(r)
-        lines.extend(dict.fromkeys(s for s in seen if s not in title))
+        lines.extend(_record_lines(r, directory or visits.Directory()))
     return "\n".join(lines)[:_MAX_NOTE]
 
 
@@ -483,6 +558,52 @@ def _code(r: dict[str, Any]) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _event(
+    r: dict[str, Any],
+    *,
+    source_key: str,
+    patient_id: str,
+    encounters: set[str],
+    directory: visits.Directory,
+) -> dict[str, Any]:
+    """One clinical-event payload, its digest in ``event_metadata``."""
+    rtype, rid = r["resourceType"], r["id"]
+    enc = _ref_id(r.get("encounter"), "Encounter") or _note_encounter(r, encounters)
+    when = _iso(_when(r))
+    system, code = _code(r)
+    status = _status(r)
+    codes = _codes(r)
+    event: dict[str, Any] = {
+        "patient_id": patient_id,
+        "status": status,
+        "title": _title(r)[:250],
+        "description": _description(r, directory),
+        "onset_date": when,
+        "resolved_date": when if status == "RESOLVED" else None,
+        "coding_system": system,
+        "code": code,
+        "event_metadata": {
+            "phr_sync_key": stable_id(source_key, rtype, rid),
+            "fhir": f"{rtype}/{rid}",
+            "source": source_key,
+            # Every code the record carries, the ones the event cannot hold too.
+            **(
+                {"codes": [f"{s}|{c}" for s, c in codes]}
+                if any(s not in _WRITABLE_SYSTEMS for s, _ in codes)
+                else {}
+            ),
+        },
+        "examinations": (
+            [{"examination_id": stable_id(source_key, "Encounter", enc)}]
+            if enc in encounters
+            else []
+        ),
+    }
+    digest = hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()[:16]
+    event["event_metadata"]["phr_sync_digest"] = digest
+    return event
+
+
 def to_events(
     resources: list[dict[str, Any]],
     *,
@@ -492,54 +613,26 @@ def to_events(
     doctor_names: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Clinical-event payloads (ClinicalEventCreate) for what the bundle cannot carry."""
-    encounters = {
-        r["id"]
-        for r in resources
-        if r.get("resourceType") == "Encounter" and isinstance(r.get("id"), str)
-    }
+    encounters = _encounter_ids(resources)
     directory = visits.Directory.of(resources, doctor_names)
     events = []
     for r in resources:
-        rtype, rid = r.get("resourceType"), r.get("id")
-        if rtype not in EVENT_TYPES or not isinstance(rid, str):
+        rtype = r.get("resourceType")
+        if rtype not in EVENT_TYPES or not isinstance(r.get("id"), str):
             continue
         if rtype == "DocumentReference":
             # Visit notes already ride on their Encounter; textless ones have nothing.
             if note_text(r) is None or _note_encounter(r, encounters):
                 continue
             stats.notes_as_events += 1
-        enc = _ref_id(r.get("encounter"), "Encounter") or _note_encounter(r, encounters)
-        when = _iso(_when(r))
-        system, code = _code(r)
-        status = _status(r)
-        event: dict[str, Any] = {
-            "patient_id": patient_id,
-            "status": status,
-            "title": _title(r)[:250],
-            "description": _description(r, directory),
-            "onset_date": when,
-            "resolved_date": when if status == "RESOLVED" else None,
-            "coding_system": system,
-            "code": code,
-            "event_metadata": {
-                "phr_sync_key": stable_id(source_key, rtype, rid),
-                "fhir": f"{rtype}/{rid}",
-                "source": source_key,
-                # Every code the record carries, the ones the event cannot hold too.
-                **(
-                    {"codes": [f"{s}|{c}" for s, c in _codes(r)]}
-                    if any(s not in _WRITABLE_SYSTEMS for s, _ in _codes(r))
-                    else {}
-                ),
-            },
-            "examinations": (
-                [{"examination_id": stable_id(source_key, "Encounter", enc)}]
-                if enc in encounters
-                else []
-            ),
-        }
-        digest = hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()[:16]
-        event["event_metadata"]["phr_sync_digest"] = digest
-        events.append(event)
+        events.append(
+            _event(
+                r,
+                source_key=source_key,
+                patient_id=patient_id,
+                encounters=encounters,
+                directory=directory,
+            )
+        )
         stats.events[rtype] += 1
     return events

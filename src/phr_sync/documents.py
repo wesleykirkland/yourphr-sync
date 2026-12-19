@@ -23,7 +23,6 @@ Two things follow:
 from __future__ import annotations
 
 import base64
-import binascii
 import copy
 import re
 from dataclasses import dataclass
@@ -67,6 +66,26 @@ def binary_id(url: Any) -> str | None:
     return match.group("id") if match else None
 
 
+def _fill_from_binary(att: Any, binaries: dict[str, dict[str, Any]]) -> bool:
+    """Copy the bytes of the Binary an attachment's URL names into it; whether it did."""
+    if not isinstance(att, dict) or att.get("data"):
+        return False
+    binary = binaries.get(binary_id(att.get("url")) or "")
+    if not binary or not isinstance(binary.get("data"), str):
+        return False
+    att["data"] = binary["data"]
+    if not att.get("contentType") and binary.get("contentType"):
+        att["contentType"] = binary["contentType"]
+    return True
+
+
+def _inlined(r: dict[str, Any], pick: Any, binaries: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """``r``, or a copy of it with its attachments' Binary bytes filled in."""
+    r2 = copy.deepcopy({k: v for k, v in r.items() if k in ("content", "presentedForm")})
+    filled = [_fill_from_binary(att, binaries) for att in pick(r2)]  # every one, no short cut
+    return {**r, **r2} if any(filled) else r
+
+
 def inline_binaries(resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The export without its Binary resources, their bytes inlined where used.
 
@@ -89,22 +108,7 @@ def inline_binaries(resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if rtype == "Binary":
             continue
         pick = _ATTACHMENTS.get(rtype)
-        if pick is None:
-            out.append(r)
-            continue
-        changed = False
-        r2 = copy.deepcopy({k: v for k, v in r.items() if k in ("content", "presentedForm")})
-        for att in _ATTACHMENTS[rtype](r2):
-            if not isinstance(att, dict) or att.get("data"):
-                continue
-            binary = binaries.get(binary_id(att.get("url")) or "")
-            if not binary or not isinstance(binary.get("data"), str):
-                continue
-            att["data"] = binary["data"]
-            if not att.get("contentType") and binary.get("contentType"):
-                att["contentType"] = binary["contentType"]
-            changed = True
-        out.append({**r, **r2} if changed else r)
+        out.append(r if pick is None else _inlined(r, pick, binaries))
     return out
 
 
@@ -148,6 +152,32 @@ def _label(r: dict[str, Any], att: dict[str, Any]) -> str:
     return re.sub(r"\s+", " ", label)[:100].strip() or "Document"
 
 
+def _document(
+    r: dict[str, Any], i: int, att: Any, *, source_key: str, encounters: set[str]
+) -> Document | None:
+    """The document for attachment ``i`` of ``r``, or None for one not kept."""
+    if not isinstance(att, dict) or not isinstance(att.get("data"), str):
+        return None
+    ctype = content_type(att.get("contentType"))
+    ext = EXTENSIONS.get(ctype)
+    if ext is None:
+        return None
+    bid = binary_id(att.get("url"))
+    key = (
+        stable_id(source_key, "Binary", bid)
+        if bid
+        else stable_id(source_key, r["resourceType"], f"{r['id']}#attachment{i}")
+    )
+    enc = _encounter(r)
+    return Document(
+        key=key,
+        filename=f"{_label(r, att)} [phr-{key}]{ext}",
+        content_type="image/jpeg" if ctype == "image/jpg" else ctype,
+        data=att["data"],
+        examination_id=stable_id(source_key, "Encounter", enc) if enc in encounters else None,
+    )
+
+
 def to_documents(resources: list[dict[str, Any]], *, source_key: str) -> list[Document]:
     """The file attachments to keep in Health Assistant, one per distinct file.
 
@@ -163,45 +193,22 @@ def to_documents(resources: list[dict[str, Any]], *, source_key: str) -> list[Do
     seen: set[str] = set()
     out = []
     for r in resources:
-        rtype, rid = r.get("resourceType"), r.get("id")
-        pick = _ATTACHMENTS.get(rtype)
-        if pick is None or not isinstance(rid, str):
+        pick = _ATTACHMENTS.get(r.get("resourceType"))
+        if pick is None or not isinstance(r.get("id"), str):
             continue
         for i, att in enumerate(pick(r)):
-            if not isinstance(att, dict) or not isinstance(att.get("data"), str):
+            doc = _document(r, i, att, source_key=source_key, encounters=encounters)
+            if doc is None or doc.key in seen:
                 continue
-            ctype = content_type(att.get("contentType"))
-            ext = EXTENSIONS.get(ctype)
-            if ext is None:
-                continue
-            bid = binary_id(att.get("url"))
-            key = (
-                stable_id(source_key, "Binary", bid)
-                if bid
-                else stable_id(source_key, rtype, f"{rid}#attachment{i}")
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            enc = _encounter(r)
-            out.append(
-                Document(
-                    key=key,
-                    filename=f"{_label(r, att)} [phr-{key}]{ext}",
-                    content_type="image/jpeg" if ctype == "image/jpg" else ctype,
-                    data=att["data"],
-                    examination_id=(
-                        stable_id(source_key, "Encounter", enc) if enc in encounters else None
-                    ),
-                )
-            )
+            seen.add(doc.key)
+            out.append(doc)
     return out
 
 
 def decode(doc: Document) -> bytes | None:
     try:
         return base64.b64decode(doc.data, validate=False) or None
-    except (binascii.Error, ValueError):
+    except ValueError:  # binascii.Error included
         return None
 
 
