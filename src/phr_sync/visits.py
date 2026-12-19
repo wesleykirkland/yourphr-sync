@@ -55,6 +55,8 @@ _GENERIC = {
     "provider",
     "unknown",
 }
+# The record types Directory keeps a name for, by id.
+_RECORD_TYPES = ("Practitioner", "Location", "Organization")
 
 
 def _clean(text: Any) -> str:
@@ -102,6 +104,12 @@ def _practitioner_id(ref: dict[str, Any]) -> str | None:
     return match.group("id") if match and match.group("type") == "Practitioner" else None
 
 
+def _display(ref: dict[str, Any]) -> str:
+    """A reference's display, unless it says what someone is rather than who."""
+    name = _clean(ref.get("display"))
+    return "" if _key(name) in _GENERIC else name
+
+
 @dataclass
 class Directory:
     """The Practitioner, Location and Organization records the export carried, by id,
@@ -120,23 +128,33 @@ class Directory:
         cls, resources: Iterable[dict[str, Any]], names: dict[str, str] | None = None
     ) -> Directory:
         d = cls(names=dict(names or {}))
-        resources = list(resources)
         for r in resources:
-            for ref in _practitioner_refs(r):
-                pid, display = _practitioner_id(ref), _clean(ref.get("display"))
-                if pid and display and _key(display) not in _GENERIC:
-                    d.seen_as.setdefault(pid, display)
-            rid = r.get("id")
-            if not isinstance(rid, str):
-                continue
-            rtype = r.get("resourceType")
-            if rtype == "Practitioner" and person_name(r):
-                d.practitioners[rid] = person_name(r)
-            elif rtype == "Location" and _clean(r.get("name")):
-                d.locations[rid] = _clean(r["name"])
-            elif rtype == "Organization" and _clean(r.get("name")):
-                d.organizations[rid] = _clean(r["name"])
+            d._note_displays(r)
+            d._add_record(r)
         return d
+
+    def _table(self, rtype: str) -> dict[str, str]:
+        return {
+            "Practitioner": self.practitioners,
+            "Location": self.locations,
+            "Organization": self.organizations,
+        }[rtype]
+
+    def _note_displays(self, resource: dict[str, Any]) -> None:
+        """The first name written for each Practitioner id on the resource's references."""
+        for ref in _practitioner_refs(resource):
+            pid, display = _practitioner_id(ref), _display(ref)
+            if pid and display:
+                self.seen_as.setdefault(pid, display)
+
+    def _add_record(self, resource: dict[str, Any]) -> None:
+        """A Practitioner, Location or Organization the export carried, by its name."""
+        rid, rtype = resource.get("id"), resource.get("resourceType")
+        if not isinstance(rid, str) or rtype not in _RECORD_TYPES:
+            return
+        name = person_name(resource) if rtype == "Practitioner" else _clean(resource.get("name"))
+        if name:
+            self._table(rtype)[rid] = name
 
     def named(self, ref: Any, rtype: str) -> tuple[str | None, str]:
         """(id, name) for a reference to ``rtype``: the record's own name when the
@@ -144,28 +162,34 @@ class Directory:
         if not isinstance(ref, dict):
             return None, ""
         match = _REFERENCE.search(str(ref.get("reference") or ""))
-        rid = match.group("id") if match and match.group("type") == rtype else None
-        table = {
-            "Practitioner": self.practitioners,
-            "Location": self.locations,
-            "Organization": self.organizations,
-        }[rtype]
         if match and match.group("type") != rtype:
             return None, ""  # a reference to something else (RelatedPerson, ...)
-        doctor = rtype == "Practitioner"
-        if doctor and rid is not None and _key(rid) in self.names:
-            return rid, self.names[_key(rid)]
-        if rid is not None and rid in table:
-            name = table[rid]
+        rid = match.group("id") if match else None
+        if rtype == "Practitioner":
+            return rid, self._doctor_name(ref, rid)
+        table = self._table(rtype)
+        return rid, table[rid] if rid is not None and rid in table else _display(ref)
+
+    def _doctor_name(self, ref: dict[str, Any], rid: str | None) -> str:
+        """The doctors file by id, else the exported Practitioner, else the display (or
+        one written for the id elsewhere); then the doctors file by that name."""
+        if rid is not None and _key(rid) in self.names:
+            return self.names[_key(rid)]
+        if rid is not None and rid in self.practitioners:
+            name = self.practitioners[rid]
         else:
-            name = _clean(ref.get("display"))
-            if _key(name) in _GENERIC:
-                name = ""
-            if doctor and not name and rid is not None:
-                name = self.seen_as.get(rid, "")
-        if doctor:
-            name = self.names.get(_key(name), name)
-        return rid, name
+            name = _display(ref) or self.seen_as.get(rid or "", "")
+        return self.names.get(_key(name), name)
+
+
+def _doctors_in(resource: dict[str, Any], directory: Directory) -> set[tuple[bool, str]]:
+    """(True, name) for each doctor the resource names, (False, id) for each it does not."""
+    mine: set[tuple[bool, str]] = set()
+    for ref in _practitioner_refs(resource):
+        rid, name = directory.named(ref, "Practitioner")
+        # A Practitioner reference always has an id; a name, only sometimes.
+        mine.add((True, name) if name else (False, str(rid)))
+    return mine
 
 
 @dataclass
@@ -186,12 +210,7 @@ def doctor_report(
     named: dict[str, DoctorTally] = {}
     unnamed: dict[str, DoctorTally] = {}
     for r in resources:
-        mine: set[tuple[bool, str]] = set()
-        for ref in _practitioner_refs(r):
-            rid, name = directory.named(ref, "Practitioner")
-            # A Practitioner reference always has an id; a name, only sometimes.
-            mine.add((True, name) if name else (False, str(rid)))
-        for is_named, who in mine:
+        for is_named, who in _doctors_in(r, directory):
             book = named if is_named else unnamed
             tally = book.setdefault(_key(who) if is_named else who, DoctorTally(who))
             tally.records += 1
@@ -230,42 +249,57 @@ def plan(
     for r in resources:
         if r.get("resourceType") != "Encounter" or not isinstance(r.get("id"), str):
             continue
-        doctors: list[tuple[str | None, str]] = []
-        seen: set[str] = set()
-        for p in r.get("participant") or []:
-            if not isinstance(p, dict):
-                continue
-            rid, name = d.named(p.get("individual"), "Practitioner")
-            if name and _key(name) not in seen:
-                seen.add(_key(name))
-                doctors.append((rid, name))
-        org_id, org = d.named(r.get("serviceProvider"), "Organization")
-        place = ""
-        for loc in r.get("location") or []:
-            if isinstance(loc, dict):
-                place = d.named(loc.get("location"), "Location")[1]
-                if place:
-                    break
-        if place and _key(place) != _key(org):
-            facility, parent, facility_org = place, org, None
-        else:
-            facility, parent = org, ""
-            facility_org = org_id if org_id in d.organizations else None
-        if doctors or facility:
-            visits.append(
-                Visit(
-                    exam_id=stable_id(source_key, "Encounter", r["id"]),
-                    doctors=doctors,
-                    facility=facility,
-                    parent=parent,
-                    organization_id=(
-                        stable_id(source_key, "Organization", facility_org)
-                        if facility_org
-                        else None
-                    ),
-                )
-            )
+        visit = _visit(r, d, source_key)
+        if visit is not None:
+            visits.append(visit)
     return visits
+
+
+def _visit_doctors(encounter: dict[str, Any], d: Directory) -> list[tuple[str | None, str]]:
+    """The Encounter's named participants, once each."""
+    doctors: list[tuple[str | None, str]] = []
+    seen: set[str] = set()
+    for p in encounter.get("participant") or []:
+        if not isinstance(p, dict):
+            continue
+        rid, name = d.named(p.get("individual"), "Practitioner")
+        if name and _key(name) not in seen:
+            seen.add(_key(name))
+            doctors.append((rid, name))
+    return doctors
+
+
+def _visit_place(encounter: dict[str, Any], d: Directory) -> str:
+    """The first of the Encounter's locations that has a name, else ''."""
+    for loc in encounter.get("location") or []:
+        if isinstance(loc, dict):
+            place = d.named(loc.get("location"), "Location")[1]
+            if place:
+                return place
+    return ""
+
+
+def _visit(encounter: dict[str, Any], d: Directory, source_key: str) -> Visit | None:
+    """The Encounter's doctors and facility, or None when it names neither."""
+    doctors = _visit_doctors(encounter, d)
+    org_id, org = d.named(encounter.get("serviceProvider"), "Organization")
+    place = _visit_place(encounter, d)
+    if place and _key(place) != _key(org):
+        facility, parent, facility_org = place, org, None
+    else:
+        facility, parent = org, ""
+        facility_org = org_id if org_id in d.organizations else None
+    if not doctors and not facility:
+        return None
+    return Visit(
+        exam_id=stable_id(source_key, "Encounter", encounter["id"]),
+        doctors=doctors,
+        facility=facility,
+        parent=parent,
+        organization_id=(
+            stable_id(source_key, "Organization", facility_org) if facility_org else None
+        ),
+    )
 
 
 @dataclass
@@ -288,6 +322,63 @@ class _Names:
                 self.by_name.setdefault(_key(r["name"]), str(r["id"]))
 
 
+class _Writer:
+    """The examination fields one Visit adds, creating the doctors and organizations it
+    names that Health Assistant does not have yet (once each)."""
+
+    def __init__(self, ha: HealthAssistant, source_key: str, stats: VisitStats) -> None:
+        self.ha, self.source_key, self.stats = ha, source_key, stats
+        self.doctors = _Names(ha.doctors())
+        self.orgs = _Names(ha.organizations())
+
+    def doctor_id(self, rid: str | None, name: str) -> str:
+        if rid is not None:
+            imported = stable_id(self.source_key, "Practitioner", rid)
+            if imported in self.doctors.ids:
+                return imported
+        found = self.doctors.by_name.get(_key(name))
+        if found is None:
+            found = str(self.ha.create_doctor({"name": name})["id"])
+            self.doctors.by_name[_key(name)] = found
+            self.doctors.ids.add(found)
+            self.stats.doctors_created += 1
+        return found
+
+    def org_id(self, name: str, parent: str | None = None) -> str:
+        found = self.orgs.by_name.get(_key(name))
+        if found is None:
+            body: dict[str, Any] = {"name": name, "org_type": "OTHER"}
+            if parent:
+                body["part_of_id"] = parent
+            found = str(self.ha.create_organization(body)["id"])
+            self.orgs.by_name[_key(name)] = found
+            self.orgs.ids.add(found)
+            self.stats.facilities_created += 1
+        return found
+
+    def facility_id(self, v: Visit) -> str:
+        if v.organization_id and v.organization_id in self.orgs.ids:
+            return v.organization_id
+        parent = self.org_id(v.parent) if v.parent else None
+        return self.org_id(v.facility, parent)
+
+    def changes(self, v: Visit, exam: dict[str, Any]) -> dict[str, Any]:
+        fields: dict[str, Any] = {}
+        have = [
+            str(x["id"]) for x in exam.get("doctors") or [] if isinstance(x, dict) and x.get("id")
+        ]
+        want = [self.doctor_id(rid, name) for rid, name in v.doctors]
+        if any(w not in have for w in want):
+            fields["doctor_ids"] = list(dict.fromkeys([*have, *want]))
+        if (
+            v.facility
+            and not (exam.get("organization") or {}).get("id")
+            and not exam.get("organization_id")
+        ):
+            fields["organization_id"] = self.facility_id(v)
+        return fields
+
+
 def apply(
     visits: list[Visit], *, ha: HealthAssistant, patient_id: str, source_key: str
 ) -> VisitStats:
@@ -299,53 +390,9 @@ def apply(
     visits = [v for v in visits if v.exam_id in exams]
     if not visits:
         return stats
-    doctors = _Names(ha.doctors())
-    orgs = _Names(ha.organizations())
-
-    def doctor_id(rid: str | None, name: str) -> str:
-        if rid is not None:
-            imported = stable_id(source_key, "Practitioner", rid)
-            if imported in doctors.ids:
-                return imported
-        found = doctors.by_name.get(_key(name))
-        if found is None:
-            found = str(ha.create_doctor({"name": name})["id"])
-            doctors.by_name[_key(name)] = found
-            doctors.ids.add(found)
-            stats.doctors_created += 1
-        return found
-
-    def org_id(name: str, parent: str | None = None) -> str:
-        found = orgs.by_name.get(_key(name))
-        if found is None:
-            body: dict[str, Any] = {"name": name, "org_type": "OTHER"}
-            if parent:
-                body["part_of_id"] = parent
-            found = str(ha.create_organization(body)["id"])
-            orgs.by_name[_key(name)] = found
-            orgs.ids.add(found)
-            stats.facilities_created += 1
-        return found
-
+    writer = _Writer(ha, source_key, stats)
     for v in visits:
-        exam = exams[v.exam_id]
-        fields: dict[str, Any] = {}
-        have = [
-            str(x["id"]) for x in exam.get("doctors") or [] if isinstance(x, dict) and x.get("id")
-        ]
-        want = [doctor_id(rid, name) for rid, name in v.doctors]
-        if any(w not in have for w in want):
-            fields["doctor_ids"] = list(dict.fromkeys([*have, *want]))
-        if (
-            v.facility
-            and not (exam.get("organization") or {}).get("id")
-            and not exam.get("organization_id")
-        ):
-            if v.organization_id and v.organization_id in orgs.ids:
-                fields["organization_id"] = v.organization_id
-            else:
-                parent = org_id(v.parent) if v.parent else None
-                fields["organization_id"] = org_id(v.facility, parent)
+        fields = writer.changes(v, exams[v.exam_id])
         if fields:
             ha.update_examination(v.exam_id, fields)
             stats.updated += 1
