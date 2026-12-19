@@ -238,7 +238,7 @@ def _sync_source(
         with telemetry.span("yourphr export"):
             export = yourphr.export(sid)
     except SyncError as exc:
-        log.error("source %s: %s", sid, exc)
+        log.exception("source %s: %s", sid, exc)
         metrics.inc("phr_sync_failures_total", stage="export")
         return False
     xstats = extras.ExtrasStats()
@@ -251,19 +251,18 @@ def _sync_source(
     changed = state.changed(state_key, digests, cfg.ha_patient_id)
     current.set_attribute("phr_sync.resources", len(digests))
     current.set_attribute("phr_sync.changed", len(changed))
+    extras_kw: dict[str, Any] = {
+        "sid": sid,
+        "key": key,
+        "resources": resources,
+        "ha": ha,
+        "xstats": xstats,
+        "doctors": doctors,
+    }
     if not changed:
         metrics.inc("phr_sync_sources_unchanged_total")
         log.info("source %s: no new or changed records", sid)
-        return sync_extras(
-            cfg,
-            metrics,
-            sid=sid,
-            key=key,
-            resources=resources,
-            ha=ha,
-            xstats=xstats,
-            doctors=doctors,
-        )
+        return sync_extras(cfg, metrics, **extras_kw)
 
     with telemetry.span("transform") as step:
         entries, stats = to_ha_entries(
@@ -275,63 +274,127 @@ def _sync_source(
         e["resource"]["resourceType"] in ("MedicationRequest", "MedicationStatement")
         for e in entries
     ):
-        try:
-            with telemetry.span("health-assistant medications"):
-                ha_status = {
-                    str(m["id"]): str(m.get("status") or "")
-                    for m in ha.medications(cfg.ha_patient_id)
-                    if m.get("id")
-                }
-        except SyncError as exc:
-            # Without the current statuses a forced re-send would overwrite them.
-            log.error("source %s: %s", sid, exc)
-            metrics.inc("phr_sync_failures_total", stage="medications")
+        kept_entries = _keep_ha_status(cfg, metrics, sid=sid, ha=ha, entries=entries)
+        if kept_entries is None:
             return False
-        entries, kept, held_back = keep_medication_status(entries, ha_status)
-        log.info(
-            "source %s: kept Health Assistant's status on %d medications "
-            "(%d held back: status has no FHIR form)",
-            sid,
-            kept,
-            held_back,
-        )
+        entries = kept_entries
     metrics.inc("phr_sync_observations_separated_total", stats.observations_separated)
     for rtype, n in stats.skipped.items():
         metrics.inc("phr_sync_resources_skipped_total", n, type=rtype)
     metrics.inc("phr_sync_references_dropped_total", stats.references_dropped)
 
+    imported = _import_entries(cfg, metrics, sid=sid, ha=ha, entries=entries)
+    if imported is None:
+        return False
+    created, updated, errors = imported
+    for rtype, n in stats.sent.items():
+        metrics.inc("phr_sync_resources_sent_total", n, type=rtype)
+    metrics.inc("phr_sync_sources_imported_total")
+    log.info(
+        "source %s: sent %d new or changed resources (created %d, updated %d, %d entry "
+        "errors); %d of unsupported types not sent, %d references dropped",
+        sid,
+        stats.sent_total,
+        created,
+        updated,
+        errors,
+        sum(stats.skipped.values()),
+        stats.references_dropped,
+    )
+    if not sync_extras(cfg, metrics, **extras_kw):
+        return False
+    # Entry errors in a chunk that stored something are per resource: Health
+    # Assistant skipped those rows and kept the rest. They are recorded as sent
+    # anyway, or one bad record would be re-sent every pass forever; it is retried
+    # when it changes, or with `phr-sync once --force`.
+    state.record(state_key, digests, cfg.ha_patient_id, now)
+    state.save()
+    return True
+
+
+def _keep_ha_status(
+    cfg: Config,
+    metrics: Metrics,
+    *,
+    sid: str,
+    ha: HealthAssistant,
+    entries: list[dict[str, Any]],
+) -> list[dict[str, Any]] | None:
+    """The entries with Health Assistant's current medication statuses kept, for a
+    forced re-send; None when those statuses could not be read (logged and counted)."""
+    try:
+        with telemetry.span("health-assistant medications"):
+            ha_status = {
+                str(m["id"]): str(m.get("status") or "")
+                for m in ha.medications(cfg.ha_patient_id)
+                if m.get("id")
+            }
+    except SyncError as exc:
+        # Without the current statuses a forced re-send would overwrite them.
+        log.exception("source %s: %s", sid, exc)
+        metrics.inc("phr_sync_failures_total", stage="medications")
+        return None
+    entries, kept, held_back = keep_medication_status(entries, ha_status)
+    log.info(
+        "source %s: kept Health Assistant's status on %d medications "
+        "(%d held back: status has no FHIR form)",
+        sid,
+        kept,
+        held_back,
+    )
+    return entries
+
+
+def _created_updated(result: dict[str, Any]) -> tuple[int, int]:
+    return (
+        sum((result.get("created_resources") or {}).values()),
+        sum((result.get("updated_resources") or {}).values()),
+    )
+
+
+def _import_bundle(ha: HealthAssistant, *, sid: str, i: int, bundle: dict[str, Any]) -> Any:
+    """One chunk into Health Assistant, under its own span."""
+    with telemetry.span(
+        "health-assistant import",
+        **{
+            "phr_sync.chunk": i,
+            "phr_sync.entries": len(bundle.get("entry") or []),
+        },
+    ) as step:
+        result = ha.import_bundle(f"phr-sync-{sid}-{i}.json", bundle)
+        created, updated = _created_updated(result)
+        step.set_attribute("phr_sync.created", created)
+        step.set_attribute("phr_sync.updated", updated)
+        step.set_attribute("phr_sync.errors", len(result.get("errors") or []))
+        if result.get("errors") and not (
+            result.get("created_resources") or result.get("updated_resources")
+        ):
+            telemetry.fail(step, "bundle rejected")
+        return result
+
+
+def _import_entries(
+    cfg: Config,
+    metrics: Metrics,
+    *,
+    sid: str,
+    ha: HealthAssistant,
+    entries: list[dict[str, Any]],
+) -> tuple[int, int, int] | None:
+    """The entries into Health Assistant in transaction bundles of ``chunk_size``.
+    Returns (created, updated, entry errors), or None when a chunk failed or was
+    rejected whole (logged and counted)."""
     created = updated = errors = 0
     for i, bundle in enumerate(transaction_bundles(entries, cfg.chunk_size)):
         try:
-            with telemetry.span(
-                "health-assistant import",
-                **{
-                    "phr_sync.chunk": i,
-                    "phr_sync.entries": len(bundle.get("entry") or []),
-                },
-            ) as step:
-                result = ha.import_bundle(f"phr-sync-{sid}-{i}.json", bundle)
-                step.set_attribute(
-                    "phr_sync.created",
-                    sum((result.get("created_resources") or {}).values()),
-                )
-                step.set_attribute(
-                    "phr_sync.updated",
-                    sum((result.get("updated_resources") or {}).values()),
-                )
-                step.set_attribute("phr_sync.errors", len(result.get("errors") or []))
-                if result.get("errors") and not (
-                    result.get("created_resources") or result.get("updated_resources")
-                ):
-                    telemetry.fail(step, "bundle rejected")
+            result = _import_bundle(ha, sid=sid, i=i, bundle=bundle)
         except SyncError as exc:
             # Nothing is recorded, so the whole change set goes again next pass;
             # chunks already imported are updated in place, not duplicated.
-            log.error("source %s chunk %d: %s", sid, i, exc)
+            log.exception("source %s chunk %d: %s", sid, i, exc)
             metrics.inc("phr_sync_failures_total", stage="import")
-            return False
-        chunk_created = sum((result.get("created_resources") or {}).values())
-        chunk_updated = sum((result.get("updated_resources") or {}).values())
+            return None
+        chunk_created, chunk_updated = _created_updated(result)
         created += chunk_created
         updated += chunk_updated
         entry_errors = result.get("errors") or []
@@ -355,41 +418,9 @@ def _sync_source(
             )
             metrics.inc("phr_sync_import_errors_total", errors)
             metrics.inc("phr_sync_failures_total", stage="rejected")
-            return False
-
+            return None
     metrics.inc("phr_sync_import_errors_total", errors)
-    for rtype, n in stats.sent.items():
-        metrics.inc("phr_sync_resources_sent_total", n, type=rtype)
-    metrics.inc("phr_sync_sources_imported_total")
-    log.info(
-        "source %s: sent %d new or changed resources (created %d, updated %d, %d entry "
-        "errors); %d of unsupported types not sent, %d references dropped",
-        sid,
-        stats.sent_total,
-        created,
-        updated,
-        errors,
-        sum(stats.skipped.values()),
-        stats.references_dropped,
-    )
-    if not sync_extras(
-        cfg,
-        metrics,
-        sid=sid,
-        key=key,
-        resources=resources,
-        ha=ha,
-        xstats=xstats,
-        doctors=doctors,
-    ):
-        return False
-    # Entry errors in a chunk that stored something are per resource: Health
-    # Assistant skipped those rows and kept the rest. They are recorded as sent
-    # anyway, or one bad record would be re-sent every pass forever; it is retried
-    # when it changes, or with `phr-sync once --force`.
-    state.record(state_key, digests, cfg.ha_patient_id, now)
-    state.save()
-    return True
+    return created, updated, errors
 
 
 DOCTORS_LOGGED = 12
@@ -445,80 +476,20 @@ def _sync_extras(
     doctor_names = doctors.for_source(key)
     try:
         existing = ha.events(cfg.ha_patient_id)
-        by_key = {
-            (e.get("event_metadata") or {}).get("phr_sync_key"): e
-            for e in existing
-            if (e.get("event_metadata") or {}).get("phr_sync_key")
-        }
-        by_id = {str(e.get("id")): e for e in existing}
-        written = 0
-        for event in extras.to_events(
-            resources,
-            source_key=key,
-            patient_id=cfg.ha_patient_id,
-            stats=xstats,
+        written = _write_events(
+            cfg,
+            ha=ha,
+            key=key,
+            resources=resources,
+            existing=existing,
+            xstats=xstats,
             doctor_names=doctor_names,
-        ):
-            meta = event["event_metadata"]
-            have = by_key.get(meta["phr_sync_key"])
-            if have is None:
-                ha.create_event(event)
-                written += 1
-            elif (have.get("event_metadata") or {}).get("phr_sync_digest") != meta[
-                "phr_sync_digest"
-            ]:
-                ha.update_event(
-                    str(have["id"]),
-                    {k: v for k, v in event.items() if k != "patient_id"},
-                )
-                written += 1
-        # Events phr-sync made for types it now sends elsewhere (Immunization ->
-        # Vaccinations) are removed, so nothing shows twice.
-        retired = leftover = 0
-        for event in existing:
-            meta = event.get("event_metadata") or {}
-            if meta.get("source") != key or not str(meta.get("fhir", "")).startswith(
-                "Immunization/"
-            ):
-                continue
-            if leftover:  # refused once: do not hammer the API with the rest
-                leftover += 1
-                continue
-            try:
-                ha.delete_event(str(event["id"]))
-                retired += 1
-            except SyncError as exc:
-                # Deleting clinical records needs clinical:delete (Admin); a Manager
-                # sign-in cannot. Best effort only: the vaccinations are correct
-                # either way, these are leftovers to remove by hand.
-                log.warning(
-                    "source %s: cannot remove old immunization events (%s); delete them "
-                    "as an admin (clinical events titled 'Immunization: ...')",
-                    sid,
-                    exc,
-                )
-                leftover = 1
+        )
+        retired, leftover = _retire_immunization_events(ha, sid=sid, key=key, existing=existing)
         metrics.set("phr_sync_retired_events_left", leftover, source=sid)
-        # Health Assistant stores a Condition as a clinical event (same id) and drops
-        # Condition.encounter; restore the link to the visit.
-        encounters = {r.get("id") for r in resources if r.get("resourceType") == "Encounter"}
-        linked = 0
-        for r in resources:
-            if r.get("resourceType") != "Condition":
-                continue
-            enc = extras._ref_id(r.get("encounter"), "Encounter")
-            if enc not in encounters:
-                continue
-            event = by_id.get(stable_id(key, "Condition", r["id"]))
-            exam = stable_id(key, "Encounter", enc)
-            if event is None:
-                continue
-            have_links = {str(x.get("examination_id")) for x in event.get("examinations") or []}
-            if exam not in have_links:
-                ha.update_event(str(event["id"]), {"examinations": [{"examination_id": exam}]})
-                linked += 1
+        linked = _link_conditions(ha, key=key, resources=resources, existing=existing)
     except SyncError as exc:
-        log.error("source %s events: %s", sid, exc)
+        log.exception("source %s events: %s", sid, exc)
         metrics.inc("phr_sync_failures_total", stage="events")
         return False
     for rtype, n in xstats.events.items():
@@ -528,34 +499,10 @@ def _sync_extras(
     metrics.set("phr_sync_notes_on_visits", xstats.notes_on_visits, source=sid)
     metrics.set("phr_sync_attachments_unreachable", xstats.attachments_unreachable, source=sid)
     log_doctors(sid, resources, doctor_names)
-    # Doctors and facility on each visit: the Encounter import keeps neither (visits.py).
-    try:
-        with telemetry.span("health-assistant visits") as step:
-            vstats = visits.sync_visits(
-                resources,
-                ha=ha,
-                patient_id=cfg.ha_patient_id,
-                source_key=key,
-                doctor_names=doctor_names,
-            )
-            step.set_attribute("phr_sync.visits_updated", vstats.updated)
-    except SyncError as exc:
-        log.error("source %s visits: %s", sid, exc)
-        metrics.inc("phr_sync_failures_total", stage="visits")
+    if not _sync_visits(
+        cfg, metrics, sid=sid, key=key, resources=resources, ha=ha, doctor_names=doctor_names
+    ):
         return False
-    metrics.inc("phr_sync_visits_updated_total", vstats.updated)
-    metrics.inc("phr_sync_doctors_created_total", vstats.doctors_created)
-    metrics.inc("phr_sync_facilities_created_total", vstats.facilities_created)
-    log.info(
-        "source %s: %d visits name doctors or a facility; %d filled in (%d doctors, "
-        "%d facilities added), %d not in Health Assistant yet",
-        sid,
-        vstats.visits,
-        vstats.updated,
-        vstats.doctors_created,
-        vstats.facilities_created,
-        vstats.missing,
-    )
     vaccinations = sync_vaccinations(cfg, metrics, sid=sid, key=key, resources=resources, ha=ha)
     if vaccinations is None:
         return False
@@ -578,6 +525,150 @@ def _sync_extras(
         xstats.notes_on_visits,
         linked,
         xstats.attachments_unreachable,
+    )
+    return True
+
+
+def _write_events(
+    cfg: Config,
+    *,
+    ha: HealthAssistant,
+    key: str,
+    resources: list[dict[str, Any]],
+    existing: list[dict[str, Any]],
+    xstats: extras.ExtrasStats,
+    doctor_names: dict[str, str],
+) -> int:
+    """Creates the events Health Assistant lacks and updates those whose digest
+    changed. Returns how many were written."""
+    by_key = {
+        (e.get("event_metadata") or {}).get("phr_sync_key"): e
+        for e in existing
+        if (e.get("event_metadata") or {}).get("phr_sync_key")
+    }
+    written = 0
+    for event in extras.to_events(
+        resources,
+        source_key=key,
+        patient_id=cfg.ha_patient_id,
+        stats=xstats,
+        doctor_names=doctor_names,
+    ):
+        meta = event["event_metadata"]
+        have = by_key.get(meta["phr_sync_key"])
+        if have is None:
+            ha.create_event(event)
+            written += 1
+        elif (have.get("event_metadata") or {}).get("phr_sync_digest") != meta["phr_sync_digest"]:
+            ha.update_event(
+                str(have["id"]),
+                {k: v for k, v in event.items() if k != "patient_id"},
+            )
+            written += 1
+    return written
+
+
+def _is_retired_event(event: dict[str, Any], key: str) -> bool:
+    meta = event.get("event_metadata") or {}
+    return meta.get("source") == key and str(meta.get("fhir", "")).startswith("Immunization/")
+
+
+def _retire_immunization_events(
+    ha: HealthAssistant, *, sid: str, key: str, existing: list[dict[str, Any]]
+) -> tuple[int, int]:
+    """Events phr-sync made for types it now sends elsewhere (Immunization ->
+    Vaccinations) are removed, so nothing shows twice. Returns (removed, left over)."""
+    retired = leftover = 0
+    for event in existing:
+        if not _is_retired_event(event, key):
+            continue
+        if leftover:  # refused once: do not hammer the API with the rest
+            leftover += 1
+            continue
+        try:
+            ha.delete_event(str(event["id"]))
+            retired += 1
+        except SyncError as exc:
+            # Deleting clinical records needs clinical:delete (Admin); a Manager
+            # sign-in cannot. Best effort only: the vaccinations are correct
+            # either way, these are leftovers to remove by hand.
+            log.warning(
+                "source %s: cannot remove old immunization events (%s); delete them "
+                "as an admin (clinical events titled 'Immunization: ...')",
+                sid,
+                exc,
+            )
+            leftover = 1
+    return retired, leftover
+
+
+def _link_conditions(
+    ha: HealthAssistant,
+    *,
+    key: str,
+    resources: list[dict[str, Any]],
+    existing: list[dict[str, Any]],
+) -> int:
+    """Health Assistant stores a Condition as a clinical event (same id) and drops
+    Condition.encounter; restore the link to the visit. Returns how many were linked."""
+    by_id = {str(e.get("id")): e for e in existing}
+    encounters = {r.get("id") for r in resources if r.get("resourceType") == "Encounter"}
+    linked = 0
+    for r in resources:
+        if r.get("resourceType") != "Condition":
+            continue
+        enc = extras._ref_id(r.get("encounter"), "Encounter")
+        if enc not in encounters:
+            continue
+        event = by_id.get(stable_id(key, "Condition", r["id"]))
+        exam = stable_id(key, "Encounter", enc)
+        if event is None:
+            continue
+        have_links = {str(x.get("examination_id")) for x in event.get("examinations") or []}
+        if exam not in have_links:
+            ha.update_event(str(event["id"]), {"examinations": [{"examination_id": exam}]})
+            linked += 1
+    return linked
+
+
+def _sync_visits(
+    cfg: Config,
+    metrics: Metrics,
+    *,
+    sid: str,
+    key: str,
+    resources: list[dict[str, Any]],
+    ha: HealthAssistant,
+    doctor_names: dict[str, str],
+) -> bool:
+    """Doctors and facility on each visit: the Encounter import keeps neither
+    (visits.py). False on failure (logged and counted)."""
+    try:
+        with telemetry.span("health-assistant visits") as step:
+            vstats = visits.sync_visits(
+                resources,
+                ha=ha,
+                patient_id=cfg.ha_patient_id,
+                source_key=key,
+                doctor_names=doctor_names,
+            )
+            step.set_attribute("phr_sync.visits_updated", vstats.updated)
+    except SyncError as exc:
+        log.exception("source %s visits: %s", sid, exc)
+        metrics.inc("phr_sync_failures_total", stage="visits")
+        return False
+    metrics.inc("phr_sync_visits_updated_total", vstats.updated)
+    metrics.inc("phr_sync_doctors_created_total", vstats.doctors_created)
+    metrics.inc("phr_sync_facilities_created_total", vstats.facilities_created)
+    log.info(
+        "source %s: %d visits name doctors or a facility; %d filled in (%d doctors, "
+        "%d facilities added), %d not in Health Assistant yet",
+        sid,
+        vstats.visits,
+        vstats.updated,
+        vstats.doctors_created,
+        vstats.facilities_created,
+        vstats.missing,
     )
     return True
 
@@ -645,7 +736,7 @@ def sync_vaccinations(
                     )
                     written += 1
         except SyncError as exc:
-            log.error("source %s vaccinations: %s", sid, exc)
+            log.exception("source %s vaccinations: %s", sid, exc)
             metrics.inc("phr_sync_failures_total", stage="vaccinations")
             telemetry.fail(current, "vaccinations failed")
             return None
@@ -697,7 +788,7 @@ def sync_documents(
         try:
             have = documents.keys_in(ha.document_names())
         except SyncError as exc:
-            log.error("source %s documents: %s", sid, exc)
+            log.exception("source %s documents: %s", sid, exc)
             metrics.inc("phr_sync_failures_total", stage="documents")
             telemetry.fail(current, "documents failed")
             return None
@@ -845,7 +936,7 @@ def _one_pass(cfg: Config, metrics: Metrics, state: State) -> bool:
     try:
         ok = run_pass(cfg, metrics, yourphr=yourphr, ha=ha, state=state)
     except SyncError as exc:
-        log.error("pass failed: %s", exc)
+        log.exception("pass failed: %s", exc)
         metrics.inc("phr_sync_failures_total", stage="pass")
         telemetry.trace.get_current_span().record_exception(exc)
         ok = False
