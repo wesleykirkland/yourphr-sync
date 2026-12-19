@@ -67,7 +67,7 @@ _ACTIVE = {"active", "in-progress", "on-hold", "draft", "requested", "preparatio
 # The keys are canonical system URIs, matched as strings and never fetched: FHIR
 # defines them with http://, so they stay http://.
 _CODING_SYSTEMS = {
-    "http://loinc.org": "loinc",  # NOSONAR: an identifier, not a URL to fetch
+    "http://loinc.org": "loinc",  # NOSONAR
     "http://snomed.info/sct": "snomed",
     "http://hl7.org/fhir/sid/icd-10-cm": "icd10cm",
     "http://hl7.org/fhir/sid/icd-10": "icd10",

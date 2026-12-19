@@ -82,8 +82,9 @@ def _fill_from_binary(att: Any, binaries: dict[str, dict[str, Any]]) -> bool:
 def _inlined(r: dict[str, Any], pick: Any, binaries: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """``r``, or a copy of it with its attachments' Binary bytes filled in."""
     r2 = copy.deepcopy({k: v for k, v in r.items() if k in ("content", "presentedForm")})
-    filled = [_fill_from_binary(att, binaries) for att in pick(r2)]  # every one, no short cut
-    return {**r, **r2} if any(filled) else r
+    # sum, not any(): every attachment is filled, with no short cut after the first.
+    filled = sum(_fill_from_binary(att, binaries) for att in pick(r2))
+    return {**r, **r2} if filled else r
 
 
 def inline_binaries(resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
