@@ -1,0 +1,154 @@
+# The end-to-end stack: pinned YourPHR and Health Assistant, and the phr-sync image
+# under test. Started by scripts/e2e.sh (`mise run e2e`), which generates the
+# secrets into tests/e2e/.env; tests/e2e/test_e2e.py drives it. Everything is
+# synthetic and thrown away afterwards (no volumes outlive `down -v`).
+#
+# Health Assistant is set up as its standalone compose file does it (v0.17.1,
+# docker/docker-compose.standalone.yml): owner and runtime Postgres roles, a
+# one-shot migrate, then the backend. No worker: phr-sync imports synchronously
+# and never asks for OCR.
+#
+# The versions below are what a release is tested against. Bump them deliberately.
+name: yourphr-sync-e2e
+
+x-ha-image: &ha-image ghcr.io/health-assistant-io/health-assistant/health-assistant-backend:0.17.1
+
+x-ha-env: &ha-env
+  HA_APP_ENV: production
+  DEBUG: "false"
+  POSTGRES_HOST: postgres
+  POSTGRES_DB: neuronection_health
+  POSTGRES_USER: neuronection_health_app
+  HA_DATABASE_URL: postgresql+asyncpg://neuronection_health_app:${HA_DB_PASSWORD:?run scripts/e2e.sh}@postgres:5432/neuronection_health
+  REDIS_URL: redis://:${REDIS_PASSWORD:?run scripts/e2e.sh}@redis:6379
+  HA_SESSION_KEY: ${HA_SESSION_KEY:?run scripts/e2e.sh}
+  HA_REFRESH_KEY: ${HA_REFRESH_KEY:?run scripts/e2e.sh}
+  HA_DATA_KEY: ${HA_DATA_KEY:?run scripts/e2e.sh}
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:?run scripts/e2e.sh}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:?run scripts/e2e.sh}
+  # The backend answers only to this Host (TrustedHostMiddleware); phr-sync and the
+  # test send it, as they would behind a reverse proxy.
+  APP_URL: https://health.e2e.test
+  FRONTEND_URL: https://health.e2e.test
+  HA_TLS: "false"
+  HA_UPLOAD_DIR: /app/uploads
+  # The wizard's one-time token, known to the test instead of printed to the log.
+  SETUP_TOKEN_MODE: env
+  SETUP_BOOTSTRAP_TOKEN: ${HA_SETUP_TOKEN:?run scripts/e2e.sh}
+  # A pass makes more calls than a person would.
+  HA_RATELIMIT_ENABLED: "false"
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.32.3-pg16
+    environment:
+      POSTGRES_DB: neuronection_health
+      POSTGRES_USER: neuronection_health_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/e2e.sh}
+      POSTGRES_APP_USER: neuronection_health_app
+      POSTGRES_APP_PASSWORD: ${HA_DB_PASSWORD:?run scripts/e2e.sh}
+    volumes:
+      - ./health-assistant/01-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./health-assistant/02-init-roles.sh:/docker-entrypoint-initdb.d/02-init-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neuronection_health_owner -d neuronection_health"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  redis:
+    image: redis:8.12.2-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?run scripts/e2e.sh}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    image: *ha-image
+    environment:
+      <<: *ha-env
+      HA_DB_SPLIT: "1"
+      POSTGRES_USER: neuronection_health_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/e2e.sh}
+      POSTGRES_APP_PASSWORD: ${HA_DB_PASSWORD:?run scripts/e2e.sh}
+      HA_MIGRATIONS_DATABASE_URL: postgresql+asyncpg://neuronection_health_owner:${POSTGRES_PASSWORD:?run scripts/e2e.sh}@postgres:5432/neuronection_health
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - >-
+        python scripts/provision_db.py pre &&
+        alembic upgrade head &&
+        python scripts/setup_checkpoints.py &&
+        python scripts/provision_db.py post
+
+  backend:
+    image: *ha-image
+    init: true
+    environment: *ha-env
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${E2E_HA_PORT:-18000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H 'Host: health.e2e.test' http://localhost:8000/health || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  yourphr:
+    image: ghcr.io/jwilleke/yourphr:3.30.0
+    environment:
+      YOURPHR_APPLICATION_BASE_URL: http://localhost:${E2E_YOURPHR_PORT:-18080}
+      YOURPHR_DATABASE_ENCRYPTION_KEY: ${YOURPHR_DATABASE_ENCRYPTION_KEY:?run scripts/e2e.sh}
+      YOURPHR_BACKUP_ENCRYPTION_KEY: ${YOURPHR_BACKUP_ENCRYPTION_KEY:?run scripts/e2e.sh}
+      YOURPHR_SESSION_SECRET: ${YOURPHR_SESSION_SECRET:?run scripts/e2e.sh}
+      YOURPHR_CREDENTIALS_KEY: ${YOURPHR_CREDENTIALS_KEY:?run scripts/e2e.sh}
+      # The test enrols its own account; closed on a real instance.
+      YOURPHR_AUTH_SIGNUP_ENABLED: "true"
+      # No C-CDA converter here; the data is FHIR JSON.
+      YOURPHR_CDA_CONVERTER_URL: ""
+    ports:
+      - "127.0.0.1:${E2E_YOURPHR_PORT:-18080}:8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  # Run per pass by the test (`docker compose run --rm phr-sync once`), with the
+  # accounts it created; never started by `up`.
+  phr-sync:
+    image: ${PHR_SYNC_IMAGE:-yourphr-sync:e2e}
+    profiles: [sync]
+    environment:
+      YOURPHR_URL: http://yourphr:8080
+      HA_URL: http://backend:8000
+      HA_HOST: health.e2e.test
+      PHR_SYNC_DOCTORS_FILE: /config/doctors.toml
+      PHR_SYNC_YOURPHR_USERNAME: ${PHR_SYNC_YOURPHR_USERNAME:-}
+      PHR_SYNC_YOURPHR_PASSWORD: ${PHR_SYNC_YOURPHR_PASSWORD:-}
+      PHR_SYNC_HA_USERNAME: ${PHR_SYNC_HA_USERNAME:-}
+      PHR_SYNC_HA_PASSWORD: ${PHR_SYNC_HA_PASSWORD:-}
+      PHR_SYNC_HA_PATIENT_ID: ${PHR_SYNC_HA_PATIENT_ID:-}
+      OTEL_SDK_DISABLED: "true"
+    volumes:
+      - ./data/doctors.toml:/config/doctors.toml:ro
+      - phr-sync-state:/state
+    depends_on:
+      backend:
+        condition: service_healthy
+      yourphr:
+        condition: service_healthy
+
+volumes:
+  phr-sync-state:

@@ -236,7 +236,26 @@ CI runs the same tasks:
 mise bootstrap --only tools,task   # tools, then .venv from uv.lock
 mise run check                     # ruff, arbitre, tests at 100% branch coverage
 mise run image                     # the image, built with the pinned Python and uv
+mise run e2e                       # end to end, against YourPHR and Health Assistant (Docker)
 ```
+
+### End-to-end test
+
+`mise run e2e` (`scripts/e2e.sh`) builds the image and runs it against the YourPHR and Health
+Assistant versions pinned in `tests/e2e/compose.yml`, each set up from scratch over its own
+API: Health Assistant's first-run setup, its default catalog, a Manager account for phr-sync and a
+patient; a YourPHR account with a synthetic record uploaded (`tests/e2e/data/alex-sample.json`,
+made by `make_bundle.py`; invented people only). `tests/e2e/test_e2e.py` then runs `phr-sync once`
+and checks what arrived: visits with their doctors (one named by the doctors file's `ids`, one by
+an alias), facility and notes; coded events linked to their visits; results, allergies,
+medications (one with a dosage too long for Health Assistant to store), a vaccination and a PDF.
+A second pass must change nothing. Every secret is generated per run, and everything is removed
+afterwards (`E2E_KEEP=1` leaves the stack up to look at; `PHR_SYNC_IMAGE=` tests an existing
+image).
+
+Moving to a newer YourPHR or Health Assistant starts here: bump the pins in
+`tests/e2e/compose.yml` and run it. CI runs it on pull requests that change the test or the image
+build (`e2e` workflow, also run by hand), and every release runs it before publishing.
 
 Coverage is held at 100% (lines and branches); `mise run test` fails below it, and Codecov and
 SonarCloud report it on every PR. The tests use synthetic records only. Keep it that way: no real
@@ -260,7 +279,8 @@ previews it):
 | `fix`, `perf`, `revert` | patch |
 | only `docs`, `test`, `ci`, `build`, `chore`, `refactor`, `style` | no release |
 
-It then publishes `ghcr.io/wesleykirkland/yourphr-sync:X.Y.Z` (and `X.Y`, `latest`) for amd64
+It runs the end-to-end test on the image it is about to publish, and only if that passes
+publishes `ghcr.io/wesleykirkland/yourphr-sync:X.Y.Z` (and `X.Y`, `latest`) for amd64
 and arm64, tags `vX.Y.Z`, and writes the GitHub release with notes grouped from those commits.
 A version can be given instead of computed (it must be later than the last tag), and a dry run
 builds without publishing.
