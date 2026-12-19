@@ -1,11 +1,18 @@
 # The end-to-end test (scripts/e2e.sh, tests/e2e): phr-sync against the pinned
 # YourPHR and Health Assistant in tests/e2e/compose.yml, with synthetic data. Every
 # release runs it before publishing (release.yml); this runs it on a pull request that
-# changes the test or how the image is built, and by hand (Actions -> e2e).
+# changes the test or how the image is built, and by hand (Actions -> e2e -> Run
+# workflow): on the branch picked there, or on any branch, tag or commit named in
+# `ref`, tested with this workflow (so also ones from before it existed).
 name: e2e
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to test (empty = the branch picked above)
+        required: false
+        default: ""
   pull_request:
     paths:
       - tests/e2e/**
@@ -28,11 +35,18 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout (SHA-256 repository; see ci.yml)
+        env:
+          REF: ${{ inputs.ref }}
         run: |
+          ref="${REF:-${GITHUB_REF}}"
+          case "${ref}" in
+            -*|*..*|*[[:space:]]*) echo "::error::not a ref: ${ref}"; exit 1 ;;
+          esac
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git fetch -q --depth=1 origin "${ref}"
           git checkout -q --detach FETCH_HEAD
+          echo "Testing ${ref} at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         timeout-minutes: 3
         with:

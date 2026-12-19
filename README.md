@@ -255,7 +255,8 @@ image).
 
 Moving to a newer YourPHR or Health Assistant starts here: bump the pins in
 `tests/e2e/compose.yml` and run it. CI runs it on pull requests that change the test or the image
-build (`e2e` workflow, also run by hand), and every release runs it before publishing.
+build (`e2e` workflow), and every release runs it before publishing. To test another branch,
+tag or commit, run the `e2e` workflow by hand and name it in `ref`.
 
 Coverage is held at 100% (lines and branches); `mise run test` fails below it, and Codecov and
 SonarCloud report it on every PR. The tests use synthetic records only. Keep it that way: no real
