@@ -90,6 +90,10 @@ _HELP = {
         "counter",
         "Results moved a second apart so Health Assistant does not merge them.",
     ),
+    "phr_sync_weights_converted_total": (
+        "counter",
+        "Body weights sent as kg that the provider recorded in g, lb or oz.",
+    ),
     "phr_sync_vaccinations": ("gauge", "Vaccinations phr-sync keeps, by source."),
     "phr_sync_vaccinations_written_total": (
         "counter",
