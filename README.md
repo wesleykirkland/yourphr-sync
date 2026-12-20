@@ -52,6 +52,7 @@ Everything comes from the environment.
 | `PHR_SYNC_HA_API_TOKEN` | | An `ha_pat_…` token, used only when no username is set (see below) |
 | `PHR_SYNC_HA_PATIENT_ID` | required | The Health Assistant patient's UUID. Every source's records land on this one chart. |
 | `PHR_SYNC_DOCTORS_FILE` | none | Path to your doctors file (below) |
+| `PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS` | `false` | Send every Practitioner a provider serves, even ones no record refers to. Off by default: some providers serve their whole directory (tens of thousands of doctors) and only the ones with data attached are sent. |
 | `PHR_SYNC_INTERVAL_SECONDS` | `900` | Time between passes, at least 60 |
 | `PHR_SYNC_STATE_DIR` | `/state` | Where phr-sync keeps what it sent, and its pass lock. Keep it on a volume. |
 | `PHR_SYNC_DOCUMENTS` | `true` | Upload provider documents (PDF, images, DICOM) |
@@ -126,6 +127,35 @@ file fails the pass (rather than send names it would later have to merge). See
 A doctor's name, in order: the doctors file by id, the exported Practitioner's name, the
 reference's display, a display written for the same id on another reference; then an alias in the
 doctors file replaces whichever was found. Generic displays ("Physician", "Provider") name nobody.
+
+### Providers with no data attached
+
+A provider's FHIR server may serve far more Practitioners than your records use (NextGen served
+17,774 for one patient). phr-sync sends a Practitioner only when a record in the export refers to
+it, directly or through a `PractitionerRole` a record refers to. The unsent ones still name the
+doctors on visits. Set `PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS=true` to send them all. A
+Practitioner held back is not recorded as sent, so lifting the filter sends it on the next pass.
+
+### Copies of another source's visits
+
+One provider's record can list visits that happened at a practice you have connected separately,
+so the same visit arrives twice. A `[[duplicate]]` table in the doctors file says which entries
+are copies and where the originals live:
+
+```toml
+[[duplicate]]
+name = "Visits the clinic lists for the practice"   # optional, for the log
+provider = ["Example Ortho *"]    # Encounter.serviceProvider.display globs: these are copies
+of = "Example Ortho"              # the source holding the originals (text in its name or URL)
+in = "Example Health"             # optional: only look for copies in sources matching this
+match = "date+doctor"             # same day and a doctor in common (default), or "date"
+```
+
+A copy is skipped only when its original is found in the other source, and each original accounts
+for one copy, so two real visits on one day are not both swallowed. A labelled entry with no
+original (the practice has not synced it yet, or its source is unreadable) is kept. Skipped
+copies are not recorded as sent, so removing the rule sends them. Counts are in
+`phr_sync_resources_filtered_total{reason="duplicate"|"unreferenced_practitioner"}` and the log.
 
 ## What it does, per source and pass
 

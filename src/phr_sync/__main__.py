@@ -72,7 +72,12 @@ def _check(cfg: Config) -> int:
         "configuration ok: %s -> %s; doctors file: %s",
         cfg.yourphr_url,
         cfg.ha_url,
-        f"{len(doctors)} doctors ({cfg.doctors_file})" if cfg.doctors_file else "none",
+        (
+            f"{len(doctors)} doctors, {len(doctors.duplicates)} duplicate rules "
+            f"({cfg.doctors_file})"
+            if cfg.doctors_file
+            else "none"
+        ),
     )
     return 0
 

@@ -35,3 +35,12 @@ aliases = ["ROBERT LEE, DPM", "L.,Lee ROBERT LEE DPM"]
 name = "Maria Garcia, PT"
 ids = ["4021"]
 source = "fhir.example-ehr.com"
+
+# One health system's record lists visits that happened at a practice you also connect
+# directly: those entries are copies. They are skipped when the practice's own source has
+# the same visit (same day, a doctor in common); a copy with no original is kept.
+[[duplicate]]
+provider = ["Example Ortho *"]   # Encounter.serviceProvider.display globs (case ignored)
+of = "Example Ortho"             # the source with the originals (text in its name or URL)
+in = "Example Health"            # optional: only look for copies in sources matching this
+match = "date+doctor"            # or "date"

@@ -18,10 +18,12 @@ from typing import Any
 from phr_sync import documents, extras, telemetry, vaccines, visits
 from phr_sync.clients import HealthAssistant, SyncError, YourPHR
 from phr_sync.doctors import DoctorMap, DoctorsFileError
+from phr_sync.filters import Peers, duplicate_encounters, unreferenced_practitioners
 from phr_sync.metrics import Metrics
 from phr_sync.transform import (
     keep_medication_status,
     resource_digests,
+    resource_key,
     resources_of,
     source_key,
     stable_id,
@@ -54,6 +56,9 @@ class Config:
     documents: bool = True
     documents_per_pass: int = 25
     documents_extract: bool = False
+    # PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS: send Practitioners no record refers to
+    # (a provider's whole directory). Off: only providers with data attached are sent.
+    import_unreferenced_practitioners: bool = False
     # PHR_SYNC_DOCTORS_FILE (phr_sync.doctors): who a provider's Practitioner ids
     # are, and one name per doctor. Read at the start of every pass.
     doctors_file: Path | None = None
@@ -87,6 +92,10 @@ class Config:
             # Off: the FHIR results are already imported; OCR of their PDFs would
             # add a second, AI-extracted copy of each value.
             documents_extract=e.get("PHR_SYNC_DOCUMENTS_EXTRACT", "").lower()
+            in ("1", "true", "yes"),
+            import_unreferenced_practitioners=e.get(
+                "PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS", ""
+            ).lower()
             in ("1", "true", "yes"),
             doctors_file=(
                 Path(e["PHR_SYNC_DOCTORS_FILE"])
@@ -191,6 +200,7 @@ def sync_source(
     state: State,
     now: float,
     doctors: DoctorMap | None = None,
+    peers: Peers | None = None,
 ) -> bool:
     sid = str(source["id"])
     with telemetry.span("phr-sync source", **{"phr_sync.source.id": sid}) as current:
@@ -202,7 +212,8 @@ def sync_source(
             ha=ha,
             state=state,
             now=now,
-            doctors=doctors or DoctorMap(),
+            doctors=DoctorMap() if doctors is None else doctors,
+            peers=peers,
         )
         if ok:
             metrics.set(
@@ -226,6 +237,7 @@ def _sync_source(
     state: State,
     now: float,
     doctors: DoctorMap,
+    peers: Peers | None = None,
 ) -> bool:
     sid = str(source["id"])
     current = telemetry.trace.get_current_span()
@@ -247,7 +259,9 @@ def _sync_source(
     # on their Encounter, so both count in the digests.
     resources = extras.attach_notes(documents.inline_binaries(resources_of(export)), xstats)
     del export  # the Binary bytes are shared with `resources`; drop the rest
+    resources = _drop_copies(metrics, sid, source, resources, doctors, peers)
     digests = resource_digests(resources)
+    digests = _drop_unreferenced(cfg, metrics, sid, resources, digests)
     changed = state.changed(state_key, digests, cfg.ha_patient_id)
     current.set_attribute("phr_sync.resources", len(digests))
     current.set_attribute("phr_sync.changed", len(changed))
@@ -311,6 +325,51 @@ def _sync_source(
     state.record(state_key, digests, cfg.ha_patient_id, now)
     state.save()
     return True
+
+
+def _drop_copies(
+    metrics: Metrics,
+    sid: str,
+    source: dict[str, Any],
+    resources: list[dict[str, Any]],
+    doctors: DoctorMap,
+    peers: Peers | None,
+) -> list[dict[str, Any]]:
+    """``resources`` without the encounters a ``[[duplicate]]`` rule says copy another source's."""
+    if not doctors.duplicates or peers is None:
+        return resources
+    skip = duplicate_encounters(doctors.duplicates, source, resources, peers.originals)
+    if not skip:
+        return resources
+    metrics.inc("phr_sync_resources_filtered_total", len(skip), reason="duplicate")
+    log.info("source %s: %d encounters copy another source's and are not sent", sid, len(skip))
+    return [r for r in resources if resource_key(r) not in skip]
+
+
+def _drop_unreferenced(
+    cfg: Config,
+    metrics: Metrics,
+    sid: str,
+    resources: list[dict[str, Any]],
+    digests: dict[str, str],
+) -> dict[str, str]:
+    """``digests`` without the Practitioners no record refers to. They stay in
+    ``resources``, so they still name the doctors on visits."""
+    if cfg.import_unreferenced_practitioners:
+        return digests
+    unused = unreferenced_practitioners(resources) & digests.keys()
+    if not unused:
+        return digests
+    metrics.inc(
+        "phr_sync_resources_filtered_total", len(unused), reason="unreferenced_practitioner"
+    )
+    log.info(
+        "source %s: %d Practitioners have no record attached and are not sent "
+        "(PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS=true sends them)",
+        sid,
+        len(unused),
+    )
+    return {k: d for k, d in digests.items() if k not in unused}
 
 
 def _keep_ha_status(
@@ -891,6 +950,7 @@ def run_pass(
     metrics.set("phr_sync_sources", len(sources))
     telemetry.trace.get_current_span().set_attribute("phr_sync.sources", len(sources))
     ok = True
+    peers = Peers(yourphr, sources) if doctors.duplicates else None
     for source in sources:
         ok = (
             sync_source(
@@ -902,6 +962,7 @@ def run_pass(
                 state=state,
                 now=time.time() if now is None else now,
                 doctors=doctors,
+                peers=peers,
             )
             and ok
         )
