@@ -44,16 +44,16 @@ YOURPHR_CREDENTIALS_KEY=$(rand)
 ${keys}
 ENV
 
-if [ -z "${PHR_SYNC_IMAGE:-}" ]; then
+if [[ -z "${PHR_SYNC_IMAGE:-}" ]]; then
   bash scripts/build-image.sh --load -t yourphr-sync:e2e
 fi
 
 down() {
   status=$?
-  if [ "$status" -ne 0 ]; then
+  if [[ "$status" -ne 0 ]]; then
     "${compose[@]}" --profile sync logs --no-color --tail 200 >&2 || true
   fi
-  if [ -n "${E2E_KEEP:-}" ]; then
+  if [[ -n "${E2E_KEEP:-}" ]]; then
     echo "E2E_KEEP: stack left up; stop it with: ${compose[*]} --profile sync down -v" >&2
   else
     "${compose[@]}" --profile sync down -v --remove-orphans >/dev/null 2>&1 || true

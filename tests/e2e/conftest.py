@@ -175,12 +175,13 @@ class Stack:
 
 
 @pytest.fixture(scope="session")
-def stack() -> Iterator[Stack]:
+def stack() -> Stack:
+    # Nothing to tear down here: scripts/e2e.sh removes the whole stack afterwards.
     env_file = _env_file()
     patient_id = _set_up_health_assistant(_secrets(env_file)["HA_SETUP_TOKEN"])
     imported = _set_up_yourphr()
     assert imported == len(json.loads(BUNDLE.read_text())["entry"]), "YourPHR import"
-    yield Stack(env_file, patient_id)
+    return Stack(env_file, patient_id)
 
 
 @pytest.fixture(scope="session")
