@@ -374,7 +374,7 @@ def _fit_medication_statement(body: dict[str, Any]) -> None:
 _BODY_WEIGHT_CODES = frozenset(
     {"29463-7", "3141-9", "3142-7", "8335-2", "8350-1", "8351-9", "75292-3"}
 )
-_LOINC = "http://loinc.org"
+_LOINC = "http://loinc.org"  # NOSONAR: a FHIR code-system URI, defined with http://
 _UCUM = "http://unitsofmeasure.org"
 # kg per unit: the UCUM codes FHIR's Body Weight Units value set allows, plus the
 # plain spellings found in ``unit`` when a provider sends no code.
