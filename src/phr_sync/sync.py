@@ -136,6 +136,11 @@ class Config:
             out.append("PHR_SYNC_CHUNK_SIZE must be at least 1")
         if self.documents_per_pass < 0:
             out.append("PHR_SYNC_DOCUMENTS_PER_PASS must be 0 or more")
+        out.extend(self._config_file_problems())
+        return out
+
+    def _config_file_problems(self) -> list[str]:
+        out = []
         if self.renamed_doctors_file:
             out.append(
                 "PHR_SYNC_DOCTORS_FILE was renamed PHR_SYNC_CONFIG_FILE (the file holds more than "
