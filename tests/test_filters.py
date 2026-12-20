@@ -10,7 +10,7 @@ import pytest
 from test_phr_sync import _URLS, PATIENT, FakeServices
 
 from phr_sync import doctors, filters
-from phr_sync.clients import HealthAssistant, YourPHR
+from phr_sync.clients import HealthAssistant, SyncError, YourPHR
 from phr_sync.filters import DuplicateRule
 from phr_sync.metrics import Metrics
 from phr_sync.sync import Config, State, run_pass
@@ -330,3 +330,80 @@ def test_the_config_switch_defaults_off() -> None:
     assert Config.from_env({**_URLS}).import_unreferenced_practitioners is False
     on = Config.from_env({**_URLS, "PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS": "yes"})
     assert on.import_unreferenced_practitioners is True
+
+
+# ---- the remaining branches (the repo holds 100% coverage) ------------------------------
+
+
+def test_a_role_without_a_practitioner_brings_nothing_with_it() -> None:
+    resources = [
+        prac("p1"),
+        {
+            "resourceType": "PractitionerRole",
+            "id": "r1",
+            "organization": {"reference": "Organization/o"},
+        },
+        {"resourceType": "Condition", "id": "c", "recorder": {"reference": "PractitionerRole/r1"}},
+    ]
+    assert filters.unreferenced_practitioners(resources) == {"Practitioner/p1"}
+
+
+def test_a_copy_without_an_id_is_matched_but_cannot_be_named_for_skipping() -> None:
+    original = enc("t1", "2026-12-02", "Carter PT, Pat")
+    copy = enc("c1", "2026-12-02", "C.,Carter Pat", "Example Ortho East")
+    del copy["id"]
+    assert dupes([copy], [original]) == set()
+
+
+class FakeYourPHR:
+    def __init__(self, fail: set[str] | None = None) -> None:
+        self.calls: list[str] = []
+        self.fail = fail or set()
+
+    def export(self, sid: str) -> dict:
+        self.calls.append(sid)
+        if sid in self.fail:
+            raise SyncError("boom")
+        return {"entry": [{"resource": enc(f"e-{sid}", "2026-12-02", "Carter PT, Pat")}]}
+
+
+def test_peers_fetch_each_source_once_and_never_the_source_itself() -> None:
+    api = FakeYourPHR()
+    peers = filters.Peers(api, [CLINIC, ORTHO_SRC])
+    rule = DuplicateRule(provider=("Example Ortho *",), of="Example Ortho")
+    assert [r["id"] for r in peers.originals(rule, CLINIC)] == ["e-source-16"]
+    assert [r["id"] for r in peers.originals(rule, CLINIC)] == ["e-source-16"]
+    assert api.calls == ["source-16"]  # cached
+    assert peers.originals(rule, ORTHO_SRC) == []  # a source is not its own original
+
+
+def test_an_unreadable_original_source_keeps_every_copy(caplog: pytest.LogCaptureFixture) -> None:
+    api = FakeYourPHR(fail={"source-16"})
+    peers = filters.Peers(api, [CLINIC, ORTHO_SRC])
+    rule = DuplicateRule(provider=("Example Ortho *",), of="Example Ortho")
+    with caplog.at_level("WARNING", logger="phr_sync.filters"):
+        assert peers.originals(rule, CLINIC) == []
+        assert peers.originals(rule, CLINIC) == []
+    assert api.calls == ["source-16"]  # the failure is cached for the pass
+    assert "keeping copies" in caplog.text
+
+
+def test_only_duplicate_rules_make_a_file_non_empty() -> None:
+    assert not doctors.DoctorMap.parse("")
+    assert doctors.DoctorMap.parse(RULES)
+    assert doctors.DoctorMap.parse('[[doctor]]\nname = "A"\naliases = ["a"]\n')
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ('duplicate = "nope"\n', "'duplicate' must be"),
+        ("duplicate = [1]\n", "duplicate #1 is not a table"),
+        ('[[duplicate]]\nprovider = "x"\nof = "y"\nin = 5\n', "'in' must be a string"),
+        ('[[duplicate]]\nprovider = "x"\nof = "y"\nname = 5\n', "'name' must be a string"),
+    ],
+)
+def test_more_duplicate_table_problems_are_named(text: str, problem: str) -> None:
+    with pytest.raises(doctors.DoctorsFileError) as err:
+        doctors.DoctorMap.parse(text)
+    assert problem in str(err.value)
