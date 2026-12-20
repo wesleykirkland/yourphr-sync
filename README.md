@@ -52,6 +52,7 @@ Everything comes from the environment.
 | `PHR_SYNC_HA_API_TOKEN` | | An `ha_pat_…` token, used only when no username is set (see below) |
 | `PHR_SYNC_HA_PATIENT_ID` | required | The Health Assistant patient's UUID. Every source's records land on this one chart. |
 | `PHR_SYNC_CONFIG_FILE` | none | Path to your config file (below) |
+| `PHR_SYNC_MERGE_DOCTORS` | `true` | One doctor per person: `true` points the patient's visits at one doctor record per person, `delete` also deletes the duplicates, `false` leaves doctors alone (below) |
 | `PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS` | `false` | Send every Practitioner a provider serves, even ones no record refers to. Off by default: some providers serve their whole directory (tens of thousands of doctors) and only the ones with data attached are sent. |
 | `PHR_SYNC_INTERVAL_SECONDS` | `900` | Time between passes, at least 60 |
 | `PHR_SYNC_STATE_DIR` | `/state` | Where phr-sync keeps what it sent, and its pass lock. Keep it on a volume. |
@@ -133,6 +134,21 @@ file fails the pass (rather than send names it would later have to merge). See
 A doctor's name, in order: the config file by id, the exported Practitioner's name, the
 reference's display, a display written for the same id on another reference; then an alias in the
 config file replaces whichever was found. Generic displays ("Physician", "Provider") name nobody.
+
+### One doctor per person
+
+Providers spell a doctor several ways (`Jane Smith, MD`, `S.,SMITH JANE`), and a doctor
+created from a visit's name sits beside the imported Practitioner of the same name. After every source
+has written its visits, phr-sync merges doctors that are the same name (case and spacing aside) or that
+the config file gives the same `name` or `aliases`. Each group keeps one doctor (the imported
+Practitioner when there is one), renamed to the config's `name`, and every visit of the patient that named
+a duplicate names the keeper instead. It is on by default; `PHR_SYNC_MERGE_DOCTORS=false` turns it off.
+`phr_sync_doctors_merged_total{what}` counts the work and `phr_sync_duplicate_doctors` the duplicates left.
+
+Duplicates are **not deleted** unless you set `PHR_SYNC_MERGE_DOCTORS=delete`, because doctors are shared
+by every patient of a Health Assistant household and phr-sync only sees its own patient's visits: a
+deleted doctor is unlinked from another patient's visits too. Delete also needs a Health Assistant account
+that may delete doctors (the Manager role cannot). Without it the duplicates stay, on no visit.
 
 ### Providers with no data attached
 

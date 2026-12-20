@@ -17,6 +17,14 @@ _HELP = {
         "gauge",
         "When the last pass without errors finished.",
     ),
+    "phr_sync_doctors_merged_total": (
+        "counter",
+        "Duplicate doctors merged into one, by what was done (visits, renamed, deleted).",
+    ),
+    "phr_sync_duplicate_doctors": (
+        "gauge",
+        "Duplicate doctors still in Health Assistant after the last merge.",
+    ),
     "phr_sync_sources": ("gauge", "Sources seen in YourPHR on the last pass."),
     "phr_sync_sources_imported_total": (
         "counter",

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from phr_sync import documents, extras, telemetry, vaccines, visits
+from phr_sync import consolidate, documents, extras, telemetry, vaccines, visits
 from phr_sync.clients import HealthAssistant, SyncError, YourPHR
 from phr_sync.doctors import DoctorMap, DoctorsFileError
 from phr_sync.filters import Peers, duplicate_encounters, unreferenced_practitioners
@@ -59,6 +59,10 @@ class Config:
     # PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS: send Practitioners no record refers to
     # (a provider's whole directory). Off: only providers with data attached are sent.
     import_unreferenced_practitioners: bool = False
+    # PHR_SYNC_MERGE_DOCTORS (phr_sync.consolidate): "true" (default) points the patient's visits
+    # at one doctor per person; "delete" also deletes the duplicates (needs a Health Assistant
+    # account that may); "false" leaves doctors alone.
+    merge_doctors: str = "true"
     # PHR_SYNC_CONFIG_FILE (phr_sync.doctors): who a provider's Practitioner ids
     # are, and one name per doctor. Read at the start of every pass.
     config_file: Path | None = None
@@ -104,6 +108,7 @@ class Config:
                 if e.get("PHR_SYNC_CONFIG_FILE", "").strip()
                 else None
             ),
+            merge_doctors=e.get("PHR_SYNC_MERGE_DOCTORS", "true").strip().lower() or "true",
             renamed_doctors_file=e.get("PHR_SYNC_DOCTORS_FILE", "").strip(),
         )
 
@@ -141,6 +146,8 @@ class Config:
 
     def _config_file_problems(self) -> list[str]:
         out = []
+        if self.merge_doctors not in ("true", "delete", "false"):
+            out.append("PHR_SYNC_MERGE_DOCTORS must be true, delete or false")
         if self.renamed_doctors_file:
             out.append(
                 "PHR_SYNC_DOCTORS_FILE was renamed PHR_SYNC_CONFIG_FILE (the file holds more than "
@@ -979,7 +986,42 @@ def run_pass(
             )
             and ok
         )
-    return ok
+    return _merge_doctors(cfg, metrics, ha, doctors) and ok
+
+
+def _merge_doctors(cfg: Config, metrics: Metrics, ha: HealthAssistant, doctors: DoctorMap) -> bool:
+    """One doctor per person, once per pass, after every source has written its visits.
+    False on failure (logged and counted)."""
+    if cfg.merge_doctors == "false":
+        return True
+    try:
+        with telemetry.span("health-assistant merge doctors"):
+            stats = consolidate.merge(
+                ha, cfg.ha_patient_id, doctors, delete=cfg.merge_doctors == "delete"
+            )
+    except SyncError as exc:
+        log.exception("merge doctors: %s", exc)
+        metrics.inc("phr_sync_failures_total", stage="merge_doctors")
+        return False
+    for what, n in (
+        ("visits", stats.visits),
+        ("renamed", stats.renamed),
+        ("deleted", stats.deleted),
+    ):
+        metrics.inc("phr_sync_doctors_merged_total", n, what=what)
+    metrics.set("phr_sync_duplicate_doctors", stats.remaining)
+    if stats.groups:
+        log.info(
+            "doctors: %d people are on several doctor records; %d visits now name one, "
+            "%d renamed, %d duplicates deleted, %d remain (PHR_SYNC_MERGE_DOCTORS=delete "
+            "removes them)",
+            stats.groups,
+            stats.visits,
+            stats.renamed,
+            stats.deleted,
+            stats.remaining,
+        )
+    return True
 
 
 @contextmanager
