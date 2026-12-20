@@ -245,12 +245,19 @@ mise run e2e                       # end to end, against YourPHR and Health Assi
 Assistant versions pinned in `tests/e2e/compose.yml`, each set up from scratch over its own
 API: Health Assistant's first-run setup, its default catalog, a Manager account for phr-sync and a
 patient; a YourPHR account with a synthetic record uploaded (`tests/e2e/data/alex-sample.json`,
-made by `make_bundle.py`; invented people only). `tests/e2e/test_e2e.py` then runs `phr-sync once`
-and checks what arrived: visits with their doctors (one named by the doctors file's `ids`, one by
-an alias), facility and notes; coded events linked to their visits; results, allergies,
-medications (one with a dosage too long for Health Assistant to store), a vaccination and a PDF.
-A second pass must change nothing. Every secret is generated per run, and everything is removed
-afterwards (`E2E_KEEP=1` leaves the stack up to look at; `PHR_SYNC_IMAGE=` tests an existing
+made by `make_bundle.py`; invented people only, with one of every type phr-sync sends). Then:
+
+- `tests/e2e/test_clients.py` calls each method of phr-sync's YourPHR and Health Assistant
+  clients, with the payloads phr-sync sends, on a patient of its own.
+- `tests/e2e/test_e2e.py` runs `phr-sync once` and checks each sync step: the bundle import
+  (every type it stores, a dosage too long for Health Assistant), events, conditions linked to
+  their visits, visits with their doctors (doctors file `ids` and `aliases`, exported
+  Practitioners), facilities and notes, vaccinations (with and without a catalog entry) and
+  documents. Then the passes after it: one that changes nothing; one after the record is revised
+  (updated in place, nothing duplicated); `--force`, which keeps statuses set in Health
+  Assistant, and `--force --status`, which does not; and the cleanup of old immunization events.
+
+Every secret is generated per run, and everything is removed afterwards (`E2E_KEEP=1` leaves the stack up to look at; `PHR_SYNC_IMAGE=` tests an existing
 image).
 
 Moving to a newer YourPHR or Health Assistant starts here: bump the pins in

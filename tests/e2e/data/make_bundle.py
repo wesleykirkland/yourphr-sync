@@ -2,20 +2,33 @@
 them. Everything here is made up; regenerate it with `python make_bundle.py` after a
 change, and commit both.
 
-What it exercises, and what tests/e2e/test_e2e.py checks for:
-  - two visits: one whose doctor is a bare Practitioner id (named only by the doctors
-    file, `ids`), one whose doctor is a reference display (renamed by an `aliases` entry),
-    each at a facility named only by a display
-  - a condition, vitals and a lab result, an immunization (a vaccination in Health
-    Assistant), an allergy and a procedure (a coded clinical event)
-  - two medications, one with a dosage text longer than Health Assistant stores (255)
-  - a visit note (HTML, on the visit's notes) and a PDF (a Health Assistant document)
+What it exercises, by phr-sync's sync step (tests/e2e/test_e2e.py checks each):
+  - bundle import: every type Health Assistant's import stores (Organization,
+    Practitioner, Device, Encounter, Condition, AllergyIntolerance, MedicationRequest,
+    MedicationStatement, Observation, DiagnosticReport, Communication), and what
+    phr-sync fits on the way: a visit with only an end date, a medication named only by
+    reference, two results with the same name and time, a dosage longer than Health
+    Assistant stores (255)
+  - visits: doctors from a bare Practitioner id (the doctors file's `ids`), a reference
+    display (an `aliases` entry) and an exported Practitioner; facilities from a
+    location display and from serviceProvider
+  - events: every other type (Procedure, ServiceRequest, MedicationAdministration,
+    FamilyMemberHistory, CareTeam, Coverage, QuestionnaireResponse, Appointments past and
+    upcoming, a note with no visit), coded and uncoded; a condition linked to its visit
+  - vaccinations: one CVX in Health Assistant's default catalog, one not
+  - documents and notes: an HTML and a plain-text note, a PDF and a PNG
+
+changed_bundle() is the same record as the provider later revised it (a dosage, an
+order's status, a vaccination's lot): the change test uploads it over the first.
 """
 
 from __future__ import annotations
 
 import base64
+import copy
 import json
+import struct
+import zlib
 from pathlib import Path
 
 PATIENT = "e2e-patient"
@@ -51,6 +64,20 @@ def _pdf(text: str) -> bytes:
     return bytes(out)
 
 
+def _png() -> bytes:
+    """A 1x1 grey PNG."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+    pixels = zlib.compress(b"\x00\x80")
+    return (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+    )
+
+
 def _coding(system: str, code: str, display: str) -> dict:
     return {"coding": [{"system": system, "code": code, "display": display}], "text": display}
 
@@ -66,7 +93,7 @@ LONG_DOSAGE = (
 LOINC = "http://loinc.org"
 
 
-def resources() -> list[dict]:
+def _first_resources() -> list[dict]:
     visit_1 = {
         "resourceType": "Encounter",
         "id": "e2e-visit-1",
@@ -248,12 +275,258 @@ def resources() -> list[dict]:
     ]
 
 
-def bundle() -> dict:
+CVX = "http://hl7.org/fhir/sid/cvx"
+RXNORM = "http://www.nlm.nih.gov/research/umls/rxnorm"
+# In Health Assistant's default vaccine catalog (the other immunization's CVX 158 is not).
+CATALOG_CVX = ("08", "Hep B, adolescent or pediatric")
+
+
+def _more_resources() -> list[dict]:
+    """The rest of what phr-sync sends: one of each remaining type."""
+    when = "2024-08-20T10:00:00Z"
+    return [
+        # -- bundle import: the remaining stored types -------------------------------
+        {
+            "resourceType": "Organization",
+            "id": "e2e-org-1",
+            "name": "Example Medical Group",
+        },
+        {
+            "resourceType": "Practitioner",
+            "id": "e2e-pr-3",
+            "name": [{"family": "Brooks", "given": ["Taylor"], "suffix": ["NP"]}],
+        },
+        {
+            # Only an end date, at serviceProvider (no location), seen by a Practitioner
+            # the export carries.
+            "resourceType": "Encounter",
+            "id": "e2e-visit-3",
+            "status": "finished",
+            "class": {
+                "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+                "code": "AMB",
+            },
+            "type": [_coding(SNOMED, "308335008", "Patient encounter procedure")],
+            "subject": REF,
+            "period": {"end": "2024-08-20T10:30:00Z"},
+            "participant": [{"individual": {"reference": "Practitioner/e2e-pr-3"}}],
+            "serviceProvider": {"reference": "Organization/e2e-org-1"},
+        },
+        {
+            "resourceType": "Device",
+            "id": "e2e-device-1",
+            "status": "active",
+            "deviceName": [{"name": "Home blood pressure monitor", "type": "user-friendly-name"}],
+            "patient": REF,
+        },
+        {
+            "resourceType": "Medication",
+            "id": "e2e-medication-1",
+            "code": _coding(RXNORM, "17767", "Amlodipine"),
+        },
+        {
+            # Named only by reference: phr-sync gives it the Medication's concept.
+            "resourceType": "MedicationStatement",
+            "id": "e2e-med-3",
+            "status": "active",
+            "medicationReference": {"reference": "Medication/e2e-medication-1"},
+            "subject": REF,
+            "effectivePeriod": {"start": "2024-08-20"},
+            "dosage": [{"text": "5 mg by mouth once daily"}],
+        },
+        {
+            "resourceType": "DiagnosticReport",
+            "id": "e2e-report-1",
+            "status": "final",
+            "code": _coding(LOINC, "24323-8", "Comprehensive metabolic panel"),
+            "subject": REF,
+            "effectiveDateTime": "2024-06-10T14:10:00Z",
+            "result": [{"reference": "Observation/e2e-glucose-1"}],
+        },
+        {
+            "resourceType": "Communication",
+            "id": "e2e-message-1",
+            "status": "completed",
+            "subject": REF,
+            "sent": when,
+            "payload": [{"contentString": "Your results are in and look normal."}],
+        },
+        # Two readings with the same name and time, different values: kept apart.
+        *(
+            {
+                "resourceType": "Observation",
+                "id": f"e2e-heart-rate-{n}",
+                "status": "final",
+                "code": _coding(LOINC, "8867-4", "Heart rate"),
+                "subject": REF,
+                "effectiveDateTime": when,
+                "valueQuantity": {
+                    "value": value,
+                    "unit": "/min",
+                    "system": "http://unitsofmeasure.org",
+                    "code": "/min",
+                },
+            }
+            for n, value in ((2, 70), (3, 74))
+        ),
+        # -- events -------------------------------------------------------------------
+        {
+            "resourceType": "ServiceRequest",
+            "id": "e2e-order-1",
+            "status": "active",
+            "intent": "order",
+            "code": _coding(LOINC, "24331-1", "Lipid panel"),
+            "subject": REF,
+            "authoredOn": "2024-08-20",
+            "encounter": {"reference": "Encounter/e2e-visit-3"},
+        },
+        {
+            "resourceType": "MedicationAdministration",
+            "id": "e2e-med-given-1",
+            "status": "completed",
+            "medicationCodeableConcept": _coding(RXNORM, "161", "Acetaminophen"),
+            "subject": REF,
+            "effectiveDateTime": when,
+        },
+        {
+            # No code at all: an uncoded event.
+            "resourceType": "FamilyMemberHistory",
+            "id": "e2e-family-1",
+            "status": "completed",
+            "patient": REF,
+            "relationship": {"text": "Mother"},
+            "condition": [{"code": {"text": "Type 2 diabetes"}}],
+        },
+        {
+            "resourceType": "CareTeam",
+            "id": "e2e-care-team-1",
+            "status": "active",
+            "name": "Primary care team",
+            "subject": REF,
+            "participant": [{"member": {"reference": "Practitioner/e2e-pr-3"}}],
+        },
+        {
+            "resourceType": "Coverage",
+            "id": "e2e-coverage-1",
+            "status": "active",
+            "beneficiary": REF,
+            "payor": [{"display": "Example Health Plan"}],
+            "period": {"start": "2024-01-01"},
+        },
+        {
+            "resourceType": "QuestionnaireResponse",
+            "id": "e2e-questionnaire-1",
+            "status": "completed",
+            "subject": REF,
+            "authored": when,
+            "item": [
+                {
+                    "linkId": "1",
+                    "text": "How would you rate your health today?",
+                    "answer": [{"valueString": "Good"}],
+                }
+            ],
+        },
+        *(
+            {
+                "resourceType": "Appointment",
+                "id": f"e2e-appointment-{n}",
+                "status": status,
+                "serviceType": [{"text": "Annual physical"}],
+                "start": start,
+                "participant": [
+                    {"actor": REF, "status": "accepted"},
+                    {"actor": {"reference": "Practitioner/e2e-pr-3"}, "status": "accepted"},
+                ],
+            }
+            for n, status, start in (
+                (1, "fulfilled", "2024-05-01T09:00:00Z"),
+                (2, "booked", "2027-02-01T09:00:00Z"),
+            )
+        ),
+        {
+            # Plain text, on no visit: an event of its own.
+            "resourceType": "DocumentReference",
+            "id": "e2e-note-2",
+            "status": "current",
+            "type": _coding(LOINC, "34746-8", "Nurse note"),
+            "subject": REF,
+            "date": "2024-09-02T08:00:00Z",
+            "content": [
+                {
+                    "attachment": {
+                        "contentType": "text/plain",
+                        "data": _b64(b"Called to confirm the lab order. No concerns."),
+                    }
+                }
+            ],
+        },
+        # -- vaccinations and documents --------------------------------------------
+        {
+            "resourceType": "Immunization",
+            "id": "e2e-hepb-1",
+            "status": "completed",
+            "vaccineCode": _coding(CVX, *CATALOG_CVX),
+            "patient": REF,
+            "occurrenceDateTime": "2024-08-20",
+            "lotNumber": "LOT-1",
+            "primarySource": True,
+        },
+        {
+            "resourceType": "DocumentReference",
+            "id": "e2e-photo-1",
+            "status": "current",
+            "type": {"text": "Photo"},
+            "subject": REF,
+            "date": "2024-08-20T10:15:00Z",
+            "content": [
+                {
+                    "attachment": {
+                        "contentType": "image/png",
+                        "title": "rash.png",
+                        "data": _b64(_png()),
+                    }
+                }
+            ],
+            "context": {"encounter": [{"reference": "Encounter/e2e-visit-3"}]},
+        },
+    ]
+
+
+def resources() -> list[dict]:
+    return [*_first_resources(), *_more_resources()]
+
+
+def _bundle(items: list[dict]) -> dict:
     return {
         "resourceType": "Bundle",
         "type": "collection",
-        "entry": [{"fullUrl": f"urn:uuid:{r['id']}", "resource": r} for r in resources()],
+        "entry": [{"fullUrl": f"urn:uuid:{r['id']}", "resource": r} for r in items],
     }
+
+
+def bundle() -> dict:
+    return _bundle(resources())
+
+
+# What changed_bundle() revises, one per kind of update phr-sync makes.
+CHANGED_DOSAGE = "20 mg by mouth once daily"  # e2e-med-1: re-imported
+CHANGED_ORDER_STATUS = "completed"  # e2e-order-1: its event updated
+CHANGED_LOT = "LOT-2"  # e2e-hepb-1: its vaccination updated
+
+
+def changed_bundle() -> dict:
+    """The record after the provider revised a dosage, an order's status and a
+    vaccination's lot number."""
+    items = copy.deepcopy(resources())
+    for r in items:
+        if r["id"] == "e2e-med-1":
+            r["dosageInstruction"] = [{"text": CHANGED_DOSAGE}]
+        elif r["id"] == "e2e-order-1":
+            r["status"] = CHANGED_ORDER_STATUS
+        elif r["id"] == "e2e-hepb-1":
+            r["lotNumber"] = CHANGED_LOT
+    return _bundle(items)
 
 
 if __name__ == "__main__":

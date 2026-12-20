@@ -10,6 +10,9 @@ generated secrets. These fixtures then, over each service's own API:
   until the import has finished;
 
 and run phr-sync (`docker compose run --rm phr-sync once`) as many times as a test asks.
+
+test_clients.py checks phr-sync's API clients call by call, on a patient of their own;
+test_e2e.py checks each sync step on the synthetic record's patient.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from phr_sync.clients import HealthAssistant
+from phr_sync.clients import HealthAssistant, YourPHR
 
 HERE = Path(__file__).resolve().parent
 BUNDLE = HERE / "data" / "alex-sample.json"
@@ -65,9 +68,10 @@ def _ha_http(token: str = "") -> httpx.Client:
     return httpx.Client(base_url=f"{HA_URL}/api/v1", headers=headers, timeout=120)
 
 
-def _set_up_health_assistant(setup_token: str) -> str:
+def _set_up_health_assistant(setup_token: str) -> tuple[str, str]:
     """The first-run setup, the catalog, phr-sync's Manager and the patient. Returns
-    the patient id."""
+    the patient id and the admin's access token (the admin cannot sign in again
+    without MFA)."""
     with _ha_http() as anon:
         r = _ok(
             anon.post(
@@ -102,7 +106,7 @@ def _set_up_health_assistant(setup_token: str) -> str:
             ),
             "create the patient",
         ).json()
-    return str(patient["id"])
+    return str(patient["id"]), str(r.json()["access_token"])
 
 
 # ---- YourPHR --------------------------------------------------------------------
@@ -144,9 +148,10 @@ def _set_up_yourphr() -> int:
 class Stack:
     env_file: Path
     patient_id: str
+    admin_token: str
 
-    def sync(self) -> subprocess.CompletedProcess[str]:
-        """One `phr-sync once`, with the accounts the fixtures made."""
+    def sync(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """One `phr-sync once [args]`, with the accounts the fixtures made."""
         accounts = {
             "PHR_SYNC_YOURPHR_USERNAME": YOURPHR[0],
             "PHR_SYNC_YOURPHR_PASSWORD": YOURPHR[1],
@@ -159,7 +164,7 @@ class Stack:
             [
                 *("docker", "compose", "-f", str(HERE / "compose.yml")),
                 *("--env-file", str(self.env_file), "--profile", "sync"),
-                *("run", "--rm", "--no-deps", *flags, "phr-sync", "once"),
+                *("run", "--rm", "--no-deps", *flags, "phr-sync", "once", *args),
             ],
             capture_output=True,
             text=True,
@@ -173,19 +178,36 @@ class Stack:
         ha.sign_in(*SYNC)
         return ha
 
+    def health_assistant_admin(self) -> HealthAssistant:
+        """phr-sync's client with the admin's token (deletes need an admin)."""
+        return HealthAssistant(HA_URL, host=HA_HOST, token=self.admin_token)
+
+    def yourphr(self) -> YourPHR:
+        """phr-sync's YourPHR client, signed in as the record's owner."""
+        yourphr = YourPHR(YOURPHR_URL)
+        yourphr.sign_in(*YOURPHR)
+        return yourphr
+
 
 @pytest.fixture(scope="session")
 def stack() -> Stack:
     # Nothing to tear down here: scripts/e2e.sh removes the whole stack afterwards.
     env_file = _env_file()
-    patient_id = _set_up_health_assistant(_secrets(env_file)["HA_SETUP_TOKEN"])
+    patient_id, admin_token = _set_up_health_assistant(_secrets(env_file)["HA_SETUP_TOKEN"])
     imported = _set_up_yourphr()
     assert imported == len(json.loads(BUNDLE.read_text())["entry"]), "YourPHR import"
-    return Stack(env_file, patient_id)
+    return Stack(env_file, patient_id, admin_token)
 
 
 @pytest.fixture(scope="session")
 def ha(stack: Stack) -> Iterator[HealthAssistant]:
     client = stack.health_assistant()
+    yield client
+    client.close()
+
+
+@pytest.fixture(scope="session")
+def yourphr(stack: Stack) -> Iterator[YourPHR]:
+    client = stack.yourphr()
     yield client
     client.close()
