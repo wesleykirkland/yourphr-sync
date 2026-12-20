@@ -34,6 +34,11 @@ _HELP = {
         "counter",
         "Resources not sent (a type Health Assistant cannot import), by type.",
     ),
+    "phr_sync_resources_filtered_total": (
+        "counter",
+        "Resources not sent on purpose, by reason: duplicate (copies another source's "
+        "visit) or unreferenced_practitioner (a provider with no data attached).",
+    ),
     "phr_sync_references_dropped_total": (
         "counter",
         "References removed because their target is not imported.",

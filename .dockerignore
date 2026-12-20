@@ -7,5 +7,5 @@
 .phr-sync-state
 tests
 examples
-doctors.toml
+config.toml
 .env

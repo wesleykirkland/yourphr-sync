@@ -62,7 +62,7 @@ def test_bump(version: tuple, level: int, expected: tuple) -> None:
 def test_plan_takes_the_largest_bump_and_writes_grouped_notes() -> None:
     history = [
         _c("fix(visits): one doctor per name", sha="1" * 64),
-        _c("feat: a doctors file", sha="2" * 64),
+        _c("feat: a config file", sha="2" * 64),
         _c("perf: fewer calls", sha="3" * 64),
         _c("revert: undo x", sha="4" * 64),
         _c("docs: readme"),
@@ -75,7 +75,7 @@ def test_plan_takes_the_largest_bump_and_writes_grouped_notes() -> None:
         "",
         "### Features",
         "",
-        f"- a doctors file ({'2' * 12})",
+        f"- a config file ({'2' * 12})",
         "",
         "### Fixes",
         "",

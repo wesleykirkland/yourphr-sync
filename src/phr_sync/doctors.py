@@ -1,10 +1,11 @@
-"""The doctors file: who a provider's Practitioner ids are, and one name per doctor.
+"""The config file: who a provider's Practitioner ids are, one name per doctor, and which
+entries are copies of another source's.
 
 Some providers never name the doctors on a visit. athenahealth writes bare
 ``Practitioner/<id>`` references and does not serve Practitioner records to patient
 apps, so phr-sync has an id and nothing else. Others name the same doctor several
 ways (``SMITH, JANE MD``, ``J.,Smith Jane Smith MD``), which would make several
-Health Assistant doctors out of one person. The doctors file fixes both. It is
+Health Assistant doctors out of one person. The config file fixes both. It is
 yours: it describes the people in your own records, so it lives with your
 deployment, never in this repository.
 
@@ -27,6 +28,18 @@ It is TOML, one ``[[doctor]]`` table per person::
 Each pass logs, per source, the doctors it named and the Practitioner ids nothing
 names (with visit and record counts, most first): that list is what to fill in.
 The file is read at the start of every pass, so an edit applies on the next one.
+
+The same file says which entries are **copies**, with one ``[[duplicate]]`` table per
+pattern (see ``phr_sync.filters``)::
+
+    [[duplicate]]
+    name = "Visits the clinic lists for the practice"  # optional label, for the log
+    provider = ["Example Ortho *"]  # Encounter.serviceProvider.display globs: these are copies
+    of = "Example Ortho"        # the source that holds the originals (text in its name or URL)
+    in = "Example Health"       # optional: only look for copies in sources matching this
+    match = "date+doctor"      # same day and a doctor in common (default), or "date"
+
+A copy is skipped only when its original is found; without one it is kept.
 """
 
 from __future__ import annotations
@@ -36,13 +49,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from phr_sync.filters import DuplicateRule
 from phr_sync.visits import _clean, _key
 
 _FIELDS = {"name", "ids", "aliases", "source"}
+_DUPLICATE_FIELDS = {"name", "provider", "of", "in", "match"}
+_MATCHES = ("date+doctor", "date")
 
 
 class DoctorsFileError(ValueError):
-    """The doctors file is unreadable or malformed. Carries every problem found."""
+    """The config file is unreadable or malformed. Carries every problem found."""
 
     def __init__(self, problems: list[str]) -> None:
         super().__init__("; ".join(problems))
@@ -63,6 +79,7 @@ class Doctor:
 @dataclass(frozen=True)
 class DoctorMap:
     doctors: tuple[Doctor, ...] = field(default_factory=tuple)
+    duplicates: tuple[DuplicateRule, ...] = field(default_factory=tuple)
 
     @classmethod
     def load(cls, path: Path | None) -> DoctorMap:
@@ -76,15 +93,17 @@ class DoctorMap:
         return cls.parse(text, where=str(path))
 
     @classmethod
-    def parse(cls, text: str, *, where: str = "doctors file") -> DoctorMap:
+    def parse(cls, text: str, *, where: str = "config file") -> DoctorMap:
         try:
             data = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
             raise DoctorsFileError([f"{where}: not valid TOML ({exc})"]) from exc
         problems: list[str] = []
-        extra = sorted(set(data) - {"doctor"})
+        extra = sorted(set(data) - {"doctor", "duplicate"})
         if extra:
-            problems.append(f"{where}: unknown top-level keys {extra} (expected [[doctor]])")
+            problems.append(
+                f"{where}: unknown top-level keys {extra} (expected [[doctor]] or [[duplicate]])"
+            )
         tables = data.get("doctor", [])
         if not isinstance(tables, list):
             raise DoctorsFileError([f"{where}: 'doctor' must be [[doctor]] tables"])
@@ -94,9 +113,17 @@ class DoctorMap:
             if doctor is not None:
                 doctors.append(doctor)
         problems.extend(_conflicts(doctors, where))
+        dup_tables = data.get("duplicate", [])
+        if not isinstance(dup_tables, list):
+            raise DoctorsFileError([f"{where}: 'duplicate' must be [[duplicate]] tables"])
+        duplicates = []
+        for n, table in enumerate(dup_tables, 1):
+            rule = _duplicate(table, f"{where}: duplicate #{n}", problems)
+            if rule is not None:
+                duplicates.append(rule)
         if problems:
             raise DoctorsFileError(problems)
-        return cls(tuple(doctors))
+        return cls(tuple(doctors), tuple(duplicates))
 
     def for_source(self, source_key: str) -> dict[str, str]:
         """``_key(id or written name) -> name`` for one source (visits.Directory)."""
@@ -110,6 +137,10 @@ class DoctorMap:
 
     def __len__(self) -> int:
         return len(self.doctors)
+
+    def __bool__(self) -> bool:
+        """A file with only ``[[duplicate]]`` rules is not empty."""
+        return bool(self.doctors or self.duplicates)
 
 
 def _strings(value: Any, what: str, problems: list[str]) -> tuple[str, ...]:
@@ -154,6 +185,40 @@ def _doctor(table: Any, what: str, problems: list[str]) -> Doctor | None:
     if len(problems) != before:
         return None
     return Doctor(_clean(name), ids, aliases, _clean(source))
+
+
+def _duplicate(table: Any, what: str, problems: list[str]) -> DuplicateRule | None:
+    if not isinstance(table, dict):
+        problems.append(f"{what} is not a table")
+        return None
+    before = len(problems)
+    unknown = sorted(set(table) - _DUPLICATE_FIELDS)
+    if unknown:
+        problems.append(f"{what}: unknown keys {unknown} (expected {sorted(_DUPLICATE_FIELDS)})")
+    provider = table.get("provider")
+    if isinstance(provider, str):
+        provider = [provider]
+    patterns = _strings(provider, f"{what}: 'provider'", problems)
+    if not patterns:
+        problems.append(f"{what}: 'provider' needs at least one serviceProvider pattern")
+    of = table.get("of")
+    if not isinstance(of, str) or not _clean(of):
+        problems.append(f"{what}: 'of' (the source holding the originals) is missing or empty")
+        of = ""
+    in_source = table.get("in", "")
+    if not isinstance(in_source, str):
+        problems.append(f"{what}: 'in' must be a string")
+        in_source = ""
+    match = table.get("match", "date+doctor")
+    if match not in _MATCHES:
+        problems.append(f"{what}: 'match' must be one of {list(_MATCHES)}")
+    name = table.get("name", "")
+    if not isinstance(name, str):
+        problems.append(f"{what}: 'name' must be a string")
+        name = ""
+    if len(problems) != before:
+        return None
+    return DuplicateRule(patterns, _clean(of), _clean(in_source), match, _clean(name))
 
 
 def _conflicts(doctors: list[Doctor], where: str) -> list[str]:

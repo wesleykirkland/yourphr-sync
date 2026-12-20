@@ -435,7 +435,7 @@ def test_decode_and_keys_in_tolerate_garbage() -> None:
     assert documents.keys_in([f"x [phr-{key}].pdf", "plain.pdf", None]) == {key}
 
 
-# ---- doctors file ----------------------------------------------------------------
+# ---- config file ----------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -447,7 +447,7 @@ def test_decode_and_keys_in_tolerate_garbage() -> None:
         ("[[doctor]]\nname = 'A'\nids = ['1']\nsource = 2", "'source' must be a string"),
     ],
 )
-def test_more_doctors_file_problems(text: str, problem: str) -> None:
+def test_more_config_file_problems(text: str, problem: str) -> None:
     with pytest.raises(doctors.DoctorsFileError) as caught:
         doctors.DoctorMap.parse(text)
     assert any(problem in p for p in caught.value.problems), caught.value.problems
@@ -461,9 +461,7 @@ def test_a_scoped_conflict_names_its_source() -> None:
     )
     with pytest.raises(doctors.DoctorsFileError) as caught:
         doctors.DoctorMap.parse(text)
-    assert caught.value.problems == [
-        "doctors file: '1' is given to both 'A' and 'B' (source 'ehr')"
-    ]
+    assert caught.value.problems == ["config file: '1' is given to both 'A' and 'B' (source 'ehr')"]
 
 
 _LONG = "Take one tablet by mouth " + "x" * 280

@@ -197,7 +197,7 @@ def test_visits_get_their_doctors_facility_and_notes(
     assert set(visits) == {"2024-03-04", "2024-06-10", "2024-08-20"}
     doctors = {day: [d["name"] for d in v["doctors"]] for day, v in visits.items()}
     assert doctors == {
-        "2024-03-04": ["Robert Lee, DPM"],  # a bare Practitioner id, the doctors file's `ids`
+        "2024-03-04": ["Robert Lee, DPM"],  # a bare Practitioner id, the config file's `ids`
         "2024-06-10": ["Jane Smith, MD"],  # a provider display, an `aliases` entry
         "2024-08-20": ["Taylor Brooks"],  # a Practitioner in the export
     }

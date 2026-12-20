@@ -501,7 +501,7 @@ class FakeServices(_EventsMixin, _VaccinesMixin, _DocumentsMixin, _VisitsMixin):
 
 
 def _pass(
-    fake: FakeServices, state: State, metrics: Metrics, doctors_file: Path | None = None
+    fake: FakeServices, state: State, metrics: Metrics, config_file: Path | None = None
 ) -> bool:
     cfg = Config.from_env(
         {
@@ -512,7 +512,7 @@ def _pass(
             "PHR_SYNC_HA_API_TOKEN": "ha_pat_test",
             "PHR_SYNC_HA_PATIENT_ID": PATIENT,
             "PHR_SYNC_CHUNK_SIZE": "3",
-            **({"PHR_SYNC_DOCTORS_FILE": str(doctors_file)} if doctors_file else {}),
+            **({"PHR_SYNC_CONFIG_FILE": str(config_file)} if config_file else {}),
         }
     )
     yourphr = YourPHR("http://yourphr:8080", transport=httpx.MockTransport(fake.yourphr))
@@ -1710,7 +1710,7 @@ def test_events_name_their_doctors_labelled() -> None:
 
 
 def _names(text: str, source_key: str = SRC) -> dict[str, str]:
-    """A doctors file's mapping for one source."""
+    """A config file's mapping for one source."""
     return doctors.DoctorMap.parse(text).for_source(source_key)
 
 
@@ -1728,7 +1728,7 @@ source = "fhir.example.org"     # a short id: only on that EHR's sources
 """
 
 
-def test_doctors_file_maps_ids_and_aliases_case_and_spacing_aside() -> None:
+def test_config_file_maps_ids_and_aliases_case_and_spacing_aside() -> None:
     assert _names(_DOCTORS) == {
         "a-100.provider-7": "Jane Smith, MD",
         "a-200.provider-1": "Jane Smith, MD",
@@ -1756,21 +1756,21 @@ def test_doctors_file_maps_ids_and_aliases_case_and_spacing_aside() -> None:
         ("name = ", "not valid TOML"),
     ],
 )
-def test_doctors_file_problems_are_named(text: str, problem: str) -> None:
+def test_config_file_problems_are_named(text: str, problem: str) -> None:
     with pytest.raises(doctors.DoctorsFileError) as caught:
         doctors.DoctorMap.parse(text)
     assert any(problem in p for p in caught.value.problems), caught.value.problems
 
 
-def test_config_reports_a_bad_or_missing_doctors_file(tmp_path: Path) -> None:
-    bad = tmp_path / "doctors.toml"
+def test_config_reports_a_bad_or_missing_config_file(tmp_path: Path) -> None:
+    bad = tmp_path / "config.toml"
     bad.write_text("[[doctor]]\nname = 'A'\n")
-    cfg = Config.from_env({**_URLS, "PHR_SYNC_DOCTORS_FILE": str(bad)})
+    cfg = Config.from_env({**_URLS, "PHR_SYNC_CONFIG_FILE": str(bad)})
     assert any(
-        p.startswith("PHR_SYNC_DOCTORS_FILE:") and "at least one of" in p for p in cfg.problems()
+        p.startswith("PHR_SYNC_CONFIG_FILE:") and "at least one of" in p for p in cfg.problems()
     )
-    gone = Config.from_env({**_URLS, "PHR_SYNC_DOCTORS_FILE": str(tmp_path / "nope.toml")})
-    assert any(p.startswith("PHR_SYNC_DOCTORS_FILE:") for p in gone.problems())
+    gone = Config.from_env({**_URLS, "PHR_SYNC_CONFIG_FILE": str(tmp_path / "nope.toml")})
+    assert any(p.startswith("PHR_SYNC_CONFIG_FILE:") for p in gone.problems())
 
 
 def _athena_export() -> list[dict]:
@@ -1874,7 +1874,7 @@ def test_a_pass_logs_the_doctors_it_knows_and_the_ids_it_does_not(
         "PAT PRIMARY MD (0 visits, 1 records)"
     )
     unnamed = (
-        "2 Practitioner ids with no name (add them to the doctors file): "
+        "2 Practitioner ids with no name (add them to the config file): "
         "a-9.Provider-1 (1 visits, 1 records); a-9.Provider-5 (1 visits, 1 records)"
     )
     assert any(named in line for line in lines)
@@ -1993,29 +1993,29 @@ def test_an_appointment_the_patient_arrived_at_is_over() -> None:
     assert event["status"] == "RESOLVED"
 
 
-def test_a_pass_reads_the_doctors_file_and_a_broken_one_fails_it(
+def test_a_pass_reads_the_config_file_and_a_broken_one_fails_it(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     exam_id = _stable_id(SRC, "Encounter", "enc-1")
     fake = FakeServices(_athena_export())
     fake.exams[exam_id] = {"id": exam_id, "doctors": [], "organization": None}
-    mapping = tmp_path / "doctors.toml"
+    mapping = tmp_path / "config.toml"
     mapping.write_text("[[doctor]]\nname = 'Pat Primary, MD'\nids = ['a-9.Provider-1']\n")
     state = tmp_path / "state"
 
-    assert _pass(fake, State(state), Metrics(), doctors_file=mapping)
+    assert _pass(fake, State(state), Metrics(), config_file=mapping)
     assert [d["name"] for d in fake.doctors] == ["Pat Primary, MD"]
 
     # Edited between passes: read again. Broken: the pass stops before it signs in.
     mapping.write_text("[[doctor]]\nname = 'Pat Primary, MD'\n")
     caplog.set_level(logging.INFO, logger="phr_sync")
     again, metrics = State(state), Metrics()
-    with pytest.raises(SyncError, match="doctors file"):
-        _pass(fake, again, metrics, doctors_file=mapping)
+    with pytest.raises(SyncError, match="config file"):
+        _pass(fake, again, metrics, config_file=mapping)
 
 
-def test_the_example_doctors_file_loads() -> None:
-    example = Path(__file__).resolve().parents[1] / "examples/doctors.example.toml"
+def test_the_example_config_file_loads() -> None:
+    example = Path(__file__).resolve().parents[1] / "examples/config.example.toml"
     mapping = doctors.DoctorMap.load(example)
     assert len(mapping) == 3
     assert mapping.for_source("https://fhir.example-ehr.com/r4")["4021"] == "Maria Garcia, PT"
@@ -2039,5 +2039,5 @@ def test_check_command_reports_problems_and_readiness(tmp_path: Path) -> None:
         for k, v in env.items():
             mp.setenv(k, v)
         assert main(["check"]) == 0
-        mp.setenv("PHR_SYNC_DOCTORS_FILE", str(tmp_path / "missing.toml"))
+        mp.setenv("PHR_SYNC_CONFIG_FILE", str(tmp_path / "missing.toml"))
         assert main(["check"]) == 2

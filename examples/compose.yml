@@ -23,15 +23,15 @@ services:
       PHR_SYNC_HA_USERNAME: ${PHR_SYNC_HA_USERNAME:-}
       PHR_SYNC_HA_PASSWORD: ${PHR_SYNC_HA_PASSWORD:-}
       PHR_SYNC_HA_PATIENT_ID: ${PHR_SYNC_HA_PATIENT_ID:-}
-      # Optional: your doctors file (examples/doctors.example.toml), mounted below.
-      PHR_SYNC_DOCTORS_FILE: /config/doctors.toml
+      # Optional: your config file (examples/config.example.toml), mounted below.
+      PHR_SYNC_CONFIG_FILE: /config/config.toml
       # Optional: OpenTelemetry (traces + metrics over OTLP). Unset: off.
       # OTEL_SERVICE_NAME: phr-sync
       # OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
       # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     volumes:
       - phr-sync_state:/state
-      - ./doctors.toml:/config/doctors.toml:ro
+      - ./config.toml:/config/config.toml:ro
     deploy:
       resources:
         limits:

@@ -72,13 +72,13 @@ def test_serve_starts_metrics_and_runs_forever(env: pytest.MonkeyPatch) -> None:
     assert started == [9108, 9108]
 
 
-def test_check_without_a_doctors_file(
+def test_check_without_a_config_file(
     env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _set(env, READY)
     caplog.set_level(logging.INFO, logger="phr_sync")
     assert cli.main(["check"]) == 0
-    assert any("doctors file: none" in r.getMessage() for r in caplog.records)
+    assert any("config file: none" in r.getMessage() for r in caplog.records)
 
 
 def test_import_fasten_command(env: pytest.MonkeyPatch) -> None:
