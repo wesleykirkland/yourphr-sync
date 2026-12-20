@@ -1,0 +1,9 @@
+# The e2e doctors file (invented people). One doctor named by a bare Practitioner id,
+# one whose provider-written display is renamed.
+[[doctor]]
+name = "Robert Lee, DPM"
+ids = ["e2e-pr-7"]
+
+[[doctor]]
+name = "Jane Smith, MD"
+aliases = ["SMITH, JANE MD"]

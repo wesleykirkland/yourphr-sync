@@ -227,3 +227,5 @@ __marimo__/
 doctors.toml
 coverage.xml
 release-notes.md
+tests/e2e/.env
+!tests/e2e/data/doctors.toml

@@ -58,7 +58,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["--strict-markers"]
+addopts = ["--strict-markers", "--ignore=tests/e2e"]
 
 [tool.coverage.run]
 branch = true

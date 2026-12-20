@@ -40,6 +40,10 @@ description = "Everything CI checks: lint, then tests"
 depends = ["lint"]
 run = "mise run test"
 
+[tasks.e2e]
+description = "End-to-end: phr-sync against pinned YourPHR and Health Assistant, synthetic data (needs Docker)"
+run = "bash scripts/e2e.sh"
+
 [tasks.image]
 description = "Build the image with the pinned Python and uv; extra args go to docker buildx build (e.g. --push -t ...)"
 run = "bash scripts/build-image.sh"
