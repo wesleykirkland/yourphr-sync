@@ -1,8 +1,8 @@
 name: ci
 
+# Pull requests only: main takes no direct pushes, so every commit on it was already
+# checked here, and the release workflow runs the end-to-end test before publishing.
 on:
-  push:
-    branches: [main]
   pull_request:
 
 permissions:
