@@ -150,7 +150,8 @@ def test_a_refused_rename_or_delete_is_logged_and_the_merge_carries_on(
     with caplog.at_level(logging.WARNING, logger="phr_sync"):
         stats = consolidate.merge(fake.client(), PATIENT, CONFIG, delete=True)
     assert (stats.visits, stats.renamed, stats.deleted, stats.remaining) == (2, 0, 0, 2)
-    assert "cannot rename" in caplog.text and "cannot delete" in caplog.text
+    assert "cannot rename" in caplog.text
+    assert "cannot delete" in caplog.text
 
 
 def test_a_doctor_that_is_gone_counts_as_deleted() -> None:
