@@ -9,7 +9,7 @@ What it exercises, by phr-sync's sync step (tests/e2e/test_e2e.py checks each):
     phr-sync fits on the way: a visit with only an end date, a medication named only by
     reference, two results with the same name and time, a dosage longer than Health
     Assistant stores (255)
-  - visits: doctors from a bare Practitioner id (the doctors file's `ids`), a reference
+  - visits: doctors from a bare Practitioner id (the config file's `ids`), a reference
     display (an `aliases` entry) and an exported Practitioner; facilities from a
     location display and from serviceProvider
   - events: every other type (Procedure, ServiceRequest, MedicationAdministration,
@@ -102,7 +102,7 @@ def _first_resources() -> list[dict]:
         "type": [_coding(SNOMED, "185349003", "Encounter for check up")],
         "subject": REF,
         "period": {"start": "2024-03-04T09:00:00Z", "end": "2024-03-04T09:30:00Z"},
-        # A bare id: only the doctors file knows who this is.
+        # A bare id: only the config file knows who this is.
         "participant": [{"individual": {"reference": "Practitioner/e2e-pr-7"}}],
         "location": [{"location": {"display": "Example Family Clinic"}}],
         "reasonCode": [_coding(SNOMED, "38341003", "Hypertension")],
@@ -115,7 +115,7 @@ def _first_resources() -> list[dict]:
         "type": [_coding(SNOMED, "390906007", "Follow-up encounter")],
         "subject": REF,
         "period": {"start": "2024-06-10T14:00:00Z", "end": "2024-06-10T14:20:00Z"},
-        # A display the doctors file spells differently (an alias).
+        # A display the config file spells differently (an alias).
         "participant": [
             {"individual": {"reference": "Practitioner/e2e-pr-9", "display": "SMITH, JANE MD"}}
         ],

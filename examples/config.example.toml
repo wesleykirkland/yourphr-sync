@@ -1,4 +1,4 @@
-# phr-sync doctors file (PHR_SYNC_DOCTORS_FILE). Copy it outside this repository:
+# phr-sync config file (PHR_SYNC_CONFIG_FILE). Copy it outside this repository:
 # it describes the people in YOUR records. Everything below is made up.
 #
 # One [[doctor]] table per person:

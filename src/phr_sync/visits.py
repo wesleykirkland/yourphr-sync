@@ -18,11 +18,11 @@ So after the import, per visit:
   Organization row when the export carried it, else an organization found or made by
   name; a location sits under its serviceProvider organization (part_of).
 
-A doctor's name, in order: the doctors file (by Practitioner id, or by a name a
+A doctor's name, in order: the config file (by Practitioner id, or by a name a
 provider writes, which it then replaces; phr_sync.doctors), the exported
 Practitioner, the reference's display, and a display written for the same id on
 another reference. athenahealth writes ids only, except on CareTeam, which names the
-Practitioner its visits reference bare; for the rest, the doctors file says who an
+Practitioner its visits reference bare; for the rest, the config file says who an
 id is.
 
 It only fills in: doctors are added, never removed (so a doctor added by hand
@@ -118,7 +118,7 @@ class Directory:
     practitioners: dict[str, str] = field(default_factory=dict)
     locations: dict[str, str] = field(default_factory=dict)
     organizations: dict[str, str] = field(default_factory=dict)
-    # The doctors file, for this source: _key(Practitioner id or written name) -> name.
+    # The config file, for this source: _key(Practitioner id or written name) -> name.
     names: dict[str, str] = field(default_factory=dict)
     # Practitioner id -> a name written for it on some reference (athena's CareTeam).
     seen_as: dict[str, str] = field(default_factory=dict)
@@ -171,8 +171,8 @@ class Directory:
         return rid, table[rid] if rid is not None and rid in table else _display(ref)
 
     def _doctor_name(self, ref: dict[str, Any], rid: str | None) -> str:
-        """The doctors file by id, else the exported Practitioner, else the display (or
-        one written for the id elsewhere); then the doctors file by that name."""
+        """The config file by id, else the exported Practitioner, else the display (or
+        one written for the id elsewhere); then the config file by that name."""
         if rid is not None and _key(rid) in self.names:
             return self.names[_key(rid)]
         if rid is not None and rid in self.practitioners:
@@ -206,7 +206,7 @@ def doctor_report(
 ) -> tuple[list[DoctorTally], list[DoctorTally]]:
     """(named, unnamed): every doctor a source's records name, by name, and every
     Practitioner id nothing names, each with the visits and records naming them, most
-    first. What the doctors file could fill in is the unnamed list."""
+    first. What the config file could fill in is the unnamed list."""
     named: dict[str, DoctorTally] = {}
     unnamed: dict[str, DoctorTally] = {}
     for r in resources:

@@ -1,11 +1,11 @@
-"""The doctors file: who a provider's Practitioner ids are, one name per doctor, and which
+"""The config file: who a provider's Practitioner ids are, one name per doctor, and which
 entries are copies of another source's.
 
 Some providers never name the doctors on a visit. athenahealth writes bare
 ``Practitioner/<id>`` references and does not serve Practitioner records to patient
 apps, so phr-sync has an id and nothing else. Others name the same doctor several
 ways (``SMITH, JANE MD``, ``J.,Smith Jane Smith MD``), which would make several
-Health Assistant doctors out of one person. The doctors file fixes both. It is
+Health Assistant doctors out of one person. The config file fixes both. It is
 yours: it describes the people in your own records, so it lives with your
 deployment, never in this repository.
 
@@ -58,7 +58,7 @@ _MATCHES = ("date+doctor", "date")
 
 
 class DoctorsFileError(ValueError):
-    """The doctors file is unreadable or malformed. Carries every problem found."""
+    """The config file is unreadable or malformed. Carries every problem found."""
 
     def __init__(self, problems: list[str]) -> None:
         super().__init__("; ".join(problems))
@@ -93,7 +93,7 @@ class DoctorMap:
         return cls.parse(text, where=str(path))
 
     @classmethod
-    def parse(cls, text: str, *, where: str = "doctors file") -> DoctorMap:
+    def parse(cls, text: str, *, where: str = "config file") -> DoctorMap:
         try:
             data = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:

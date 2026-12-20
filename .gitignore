@@ -222,10 +222,10 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# yourphr-sync: local state and your own doctors file describe your records.
+# yourphr-sync: local state and your own config file describe your records.
 .phr-sync-state/
-doctors.toml
+config.toml
 coverage.xml
 release-notes.md
 tests/e2e/.env
-!tests/e2e/data/doctors.toml
+!tests/e2e/data/config.toml

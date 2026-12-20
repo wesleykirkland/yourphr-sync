@@ -5,7 +5,7 @@ python -m phr_sync once [--force [--status]]   one pass now (--force re-sends ev
                                                keeping medication statuses set in Health
                                                Assistant unless --status)
 python -m phr_sync import-fasten [--dry-run]   one-time move of Fasten's records into YourPHR
-python -m phr_sync check                       validate the settings and the doctors file
+python -m phr_sync check                       validate the settings and the config file
 
 Settings come from the environment (README.md, "Configuration").
 """
@@ -38,7 +38,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     fasten = sub.add_parser("import-fasten", help="move Fasten OnPrem's records into YourPHR")
     fasten.add_argument("--dry-run", action="store_true", help="count, upload nothing")
-    sub.add_parser("check", help="validate the settings and the doctors file, then exit")
+    sub.add_parser("check", help="validate the settings and the config file, then exit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -69,13 +69,12 @@ def _check(cfg: Config) -> int:
         return 2
     doctors = cfg.doctors()
     log.info(
-        "configuration ok: %s -> %s; doctors file: %s",
+        "configuration ok: %s -> %s; config file: %s",
         cfg.yourphr_url,
         cfg.ha_url,
         (
-            f"{len(doctors)} doctors, {len(doctors.duplicates)} duplicate rules "
-            f"({cfg.doctors_file})"
-            if cfg.doctors_file
+            f"{len(doctors)} doctors, {len(doctors.duplicates)} duplicate rules ({cfg.config_file})"
+            if cfg.config_file
             else "none"
         ),
     )

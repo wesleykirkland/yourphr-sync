@@ -237,7 +237,7 @@ class TwoSources(FakeServices):
 
 
 def run(fake: TwoSources, tmp: Path, doctors_text: str = "", **env: str) -> Metrics:
-    file = tmp / "doctors.toml"
+    file = tmp / "config.toml"
     file.write_text(doctors_text)
     cfg = Config.from_env(
         {
@@ -247,7 +247,7 @@ def run(fake: TwoSources, tmp: Path, doctors_text: str = "", **env: str) -> Metr
             "PHR_SYNC_YOURPHR_PASSWORD": "pw",
             "PHR_SYNC_HA_API_TOKEN": "ha_pat_test",
             "PHR_SYNC_HA_PATIENT_ID": PATIENT,
-            "PHR_SYNC_DOCTORS_FILE": str(file),
+            "PHR_SYNC_CONFIG_FILE": str(file),
             "PHR_SYNC_DOCUMENTS": "false",
             **env,
         }
@@ -407,3 +407,9 @@ def test_more_duplicate_table_problems_are_named(text: str, problem: str) -> Non
     with pytest.raises(doctors.DoctorsFileError) as err:
         doctors.DoctorMap.parse(text)
     assert problem in str(err.value)
+
+
+def test_the_old_setting_name_is_refused_not_ignored() -> None:
+    cfg = Config.from_env({**_URLS, "PHR_SYNC_DOCTORS_FILE": "/config/doctors.toml"})
+    assert any("renamed PHR_SYNC_CONFIG_FILE" in p for p in cfg.problems())
+    assert not any("renamed" in p for p in Config.from_env({**_URLS}).problems())

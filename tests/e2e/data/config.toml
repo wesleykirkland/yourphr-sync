@@ -1,4 +1,4 @@
-# The e2e doctors file (invented people). One doctor named by a bare Practitioner id,
+# The e2e config file (invented people). One doctor named by a bare Practitioner id,
 # one whose provider-written display is renamed.
 [[doctor]]
 name = "Robert Lee, DPM"

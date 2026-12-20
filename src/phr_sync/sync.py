@@ -59,13 +59,15 @@ class Config:
     # PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS: send Practitioners no record refers to
     # (a provider's whole directory). Off: only providers with data attached are sent.
     import_unreferenced_practitioners: bool = False
-    # PHR_SYNC_DOCTORS_FILE (phr_sync.doctors): who a provider's Practitioner ids
+    # PHR_SYNC_CONFIG_FILE (phr_sync.doctors): who a provider's Practitioner ids
     # are, and one name per doctor. Read at the start of every pass.
-    doctors_file: Path | None = None
+    config_file: Path | None = None
+    # PHR_SYNC_DOCTORS_FILE, the setting's old name: refused, so a config is never silently ignored.
+    renamed_doctors_file: str = ""
 
     def doctors(self) -> DoctorMap:
-        """The doctors file, read now. Raises DoctorsFileError."""
-        return DoctorMap.load(self.doctors_file)
+        """The config file, read now. Raises DoctorsFileError."""
+        return DoctorMap.load(self.config_file)
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -97,11 +99,12 @@ class Config:
                 "PHR_SYNC_IMPORT_UNREFERENCED_PRACTITIONERS", ""
             ).lower()
             in ("1", "true", "yes"),
-            doctors_file=(
-                Path(e["PHR_SYNC_DOCTORS_FILE"])
-                if e.get("PHR_SYNC_DOCTORS_FILE", "").strip()
+            config_file=(
+                Path(e["PHR_SYNC_CONFIG_FILE"])
+                if e.get("PHR_SYNC_CONFIG_FILE", "").strip()
                 else None
             ),
+            renamed_doctors_file=e.get("PHR_SYNC_DOCTORS_FILE", "").strip(),
         )
 
     def problems(self) -> list[str]:
@@ -133,10 +136,15 @@ class Config:
             out.append("PHR_SYNC_CHUNK_SIZE must be at least 1")
         if self.documents_per_pass < 0:
             out.append("PHR_SYNC_DOCUMENTS_PER_PASS must be 0 or more")
+        if self.renamed_doctors_file:
+            out.append(
+                "PHR_SYNC_DOCTORS_FILE was renamed PHR_SYNC_CONFIG_FILE (the file holds more than "
+                "doctors now): set PHR_SYNC_CONFIG_FILE and drop PHR_SYNC_DOCTORS_FILE"
+            )
         try:
             self.doctors()
         except DoctorsFileError as exc:
-            out.extend(f"PHR_SYNC_DOCTORS_FILE: {p}" for p in exc.problems)
+            out.extend(f"PHR_SYNC_CONFIG_FILE: {p}" for p in exc.problems)
         return out
 
 
@@ -488,7 +496,7 @@ DOCTORS_LOGGED = 12
 
 def log_doctors(sid: str, resources: list[dict[str, Any]], doctor_names: dict[str, str]) -> None:
     """Who a source's records name, and which Practitioner ids nothing names (the ones
-    the doctors file could fill in), most visits first."""
+    the config file could fill in), most visits first."""
     named, unnamed = visits.doctor_report(resources, visits.Directory.of(resources, doctor_names))
 
     def listed(tallies: list[visits.DoctorTally]) -> str:
@@ -502,7 +510,7 @@ def log_doctors(sid: str, resources: list[dict[str, Any]], doctor_names: dict[st
         log.info("source %s: %d doctors named: %s", sid, len(named), listed(named))
     if unnamed:
         log.info(
-            "source %s: %d Practitioner ids with no name (add them to the doctors file): %s",
+            "source %s: %d Practitioner ids with no name (add them to the config file): %s",
             sid,
             len(unnamed),
             listed(unnamed),
@@ -939,7 +947,7 @@ def run_pass(
     except DoctorsFileError as exc:
         # Not a pass with the doctors left out: names already given would come
         # back as duplicates under their raw spellings.
-        raise SyncError(f"doctors file: {exc}") from exc
+        raise SyncError(f"config file: {exc}") from exc
     with telemetry.span("yourphr sign-in"):
         yourphr.sign_in(cfg.yourphr_username, cfg.yourphr_password)
     if cfg.ha_username:

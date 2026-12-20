@@ -11,7 +11,7 @@ The unsent ones still name doctors on visits (visits.Directory reads the full ex
 
 **Copies.** One provider may carry another's entries: one health system's record lists
 visits that happened at a practice with its own connected source. A ``[[duplicate]]``
-rule in the doctors file says which entries are copies (``serviceProvider``), where the
+rule in the config file says which entries are copies (``serviceProvider``), where the
 originals live (``of``), and how to tell the same visit (same day and a doctor in common).
 A copy with no original is kept: nothing is lost when the original source lags or fails.
 """
@@ -49,24 +49,37 @@ def _references(node: Any) -> Iterable[str]:
             yield from _references(value)
 
 
-def unreferenced_practitioners(resources: list[dict[str, Any]]) -> set[str]:
-    """``Practitioner/<id>`` keys that nothing in ``resources`` uses."""
-    used_roles: set[str] = set()
+def _targets(resource: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """The Practitioner ids and the PractitionerRole ids ``resource`` refers to."""
+    people: set[str] = set()
+    roles: set[str] = set()
+    for ref in _references(resource):
+        if m := _PRACTITIONER_REF.search(ref):
+            people.add(m.group(1))
+        elif m := _ROLE_REF.search(ref):
+            roles.add(m.group(1))
+    return people, roles
+
+
+def _used_practitioners(resources: list[dict[str, Any]]) -> set[str]:
+    """Practitioner ids a non-directory record uses, directly or through a used role."""
     used: set[str] = set()
+    used_roles: set[str] = set()
     for r in resources:
-        if r.get("resourceType") in _DIRECTORY:
-            continue
-        for ref in _references(r):
-            if m := _PRACTITIONER_REF.search(ref):
-                used.add(m.group(1))
-            elif m := _ROLE_REF.search(ref):
-                used_roles.add(m.group(1))
+        if r.get("resourceType") not in _DIRECTORY:
+            people, roles = _targets(r)
+            used |= people
+            used_roles |= roles
     # A PractitionerRole a record uses brings its Practitioner with it.
     for r in resources:
         if r.get("resourceType") == "PractitionerRole" and r.get("id") in used_roles:
-            for ref in _references(r):
-                if m := _PRACTITIONER_REF.search(ref):
-                    used.add(m.group(1))
+            used |= _targets(r)[0]
+    return used
+
+
+def unreferenced_practitioners(resources: list[dict[str, Any]]) -> set[str]:
+    """``Practitioner/<id>`` keys that nothing in ``resources`` uses."""
+    used = _used_practitioners(resources)
     return {
         key
         for r in resources
@@ -129,6 +142,32 @@ def _source_has(source: dict[str, Any], text: str) -> bool:
     )
 
 
+def _copies_with_originals(
+    rule: DuplicateRule, copies: list[dict[str, Any]], originals: list[dict[str, Any]]
+) -> set[str]:
+    """Keys of the ``copies`` that have an original; each original is used at most once."""
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    for o in originals:
+        by_day.setdefault(_day(o), []).append(o)
+    taken: set[str] = set()
+    skip: set[str] = set()
+    for copy in sorted(copies, key=_day):
+        original = next(
+            (
+                o
+                for o in by_day.get(_day(copy), [])
+                if str(o.get("id")) not in taken
+                and (rule.match == "date" or _people(copy) & _people(o))
+            ),
+            None,
+        )
+        if original is not None:
+            taken.add(str(original.get("id")))
+            if key := resource_key(copy):
+                skip.add(key)
+    return skip
+
+
 def duplicate_encounters(
     rules: Iterable[DuplicateRule],
     source: dict[str, Any],
@@ -149,20 +188,7 @@ def duplicate_encounters(
         if not copies:
             continue
         originals = [r for r in originals_of(rule, source) if r.get("resourceType") == "Encounter"]
-        by_day: dict[str, list[dict[str, Any]]] = {}
-        for o in originals:
-            by_day.setdefault(_day(o), []).append(o)
-        taken: set[str] = set()
-        for copy in sorted(copies, key=_day):
-            for o in by_day.get(_day(copy), []):
-                oid = str(o.get("id"))
-                if oid in taken:
-                    continue
-                if rule.match == "date" or (_people(copy) & _people(o)):
-                    taken.add(oid)
-                    if key := resource_key(copy):
-                        skip.add(key)
-                    break
+        skip |= _copies_with_originals(rule, copies, originals)
     return skip
 
 

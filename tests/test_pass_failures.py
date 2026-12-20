@@ -298,14 +298,14 @@ def test_one_pass_survives_an_unexpected_error(
     assert metrics.get("phr_sync_failures_total", stage="unexpected") == 1
 
 
-def test_one_pass_fails_on_a_broken_doctors_file(
+def test_one_pass_fails_on_a_broken_config_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    bad = tmp_path / "doctors.toml"
+    bad = tmp_path / "config.toml"
     bad.write_text("not = [toml")
     _clients(monkeypatch, lambda request: httpx.Response(500))
     metrics = Metrics()
-    assert not sync.one_pass(_cfg(PHR_SYNC_DOCTORS_FILE=str(bad)), metrics, State(tmp_path))
+    assert not sync.one_pass(_cfg(PHR_SYNC_CONFIG_FILE=str(bad)), metrics, State(tmp_path))
     assert metrics.get("phr_sync_failures_total", stage="pass") == 1
 
 
