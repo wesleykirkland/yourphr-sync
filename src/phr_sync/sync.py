@@ -279,6 +279,7 @@ def _sync_source(
             return False
         entries = kept_entries
     metrics.inc("phr_sync_observations_separated_total", stats.observations_separated)
+    metrics.inc("phr_sync_weights_converted_total", stats.weights_converted)
     for rtype, n in stats.skipped.items():
         metrics.inc("phr_sync_resources_skipped_total", n, type=rtype)
     metrics.inc("phr_sync_references_dropped_total", stats.references_dropped)

@@ -111,6 +111,7 @@ class ConvertStats:
     references_dropped: int = 0
     patient_added: int = 0
     observations_separated: int = 0
+    weights_converted: int = 0
 
     @property
     def sent_total(self) -> int:
@@ -368,6 +369,58 @@ def _fit_medication_statement(body: dict[str, Any]) -> None:
     _fit_dosage(body, "dosage")
 
 
+# Body weight, by LOINC code: the vital-signs profile's 29463-7 and the more specific
+# measured / stated / estimated / clothed / usual codes.
+_BODY_WEIGHT_CODES = frozenset(
+    {"29463-7", "3141-9", "3142-7", "8335-2", "8350-1", "8351-9", "75292-3"}
+)
+_LOINC = "http://loinc.org"  # NOSONAR: a FHIR code-system URI, defined with http://
+_UCUM = "http://unitsofmeasure.org"
+# kg per unit: the UCUM codes FHIR's Body Weight Units value set allows, plus the
+# plain spellings found in ``unit`` when a provider sends no code.
+_KG_PER = {
+    "g": 0.001,
+    "gram": 0.001,
+    "grams": 0.001,
+    "[lb_av]": 0.45359237,
+    "lb": 0.45359237,
+    "lbs": 0.45359237,
+    "[oz_av]": 0.028349523125,
+    "oz": 0.028349523125,
+}
+
+
+def _fit_observation(body: dict[str, Any]) -> bool:
+    """Body weight in kg; True when it was converted.
+
+    FHIR lets a provider send body weight in g, kg, [lb_av] or [oz_av], and some do
+    send grams. Health Assistant converts a reading only to its biomarker's preferred
+    unit, and has no gram unit at all, so one trend would hold 80 (kg) and 80000 (g)
+    side by side. Every body weight goes over as kg. Other units are left alone.
+    """
+    codings = (body.get("code") or {}).get("coding") or []
+    if not any(
+        isinstance(c, dict) and c.get("system") == _LOINC and c.get("code") in _BODY_WEIGHT_CODES
+        for c in codings
+    ):
+        return False
+    q = body.get("valueQuantity")
+    if not isinstance(q, dict) or q.get("system") not in (None, _UCUM):
+        return False
+    value = q.get("value")
+    factor = _KG_PER.get(str(q.get("code") or q.get("unit") or ""))
+    if factor is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    body["valueQuantity"] = {
+        **q,
+        "value": round(value * factor, 3),
+        "unit": "kg",
+        "system": _UCUM,
+        "code": "kg",
+    }
+    return True
+
+
 _FIT = {
     "Encounter": _fit_encounter_all,
     "DiagnosticReport": _fit_diagnostic_report,
@@ -531,6 +584,8 @@ def _to_body(
     fit = _FIT.get(rtype)
     if fit:
         fit(body)
+    if rtype == "Observation" and _fit_observation(body):
+        ctx.stats.weights_converted += 1
     if rtype == "Observation" and rid in shifts:
         body["effectiveDateTime"] = _shift_seconds(body["effectiveDateTime"], shifts[rid])
         ctx.stats.observations_separated += 1

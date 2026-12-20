@@ -145,6 +145,11 @@ doctors file replaces whichever was found. Generic displays ("Physician", "Provi
   resource fails a whole bundle). Results
   sharing a name and timestamp with different values are moved a second apart, since Health
   Assistant would merge them.
+- **Body weight in kg.** FHIR lets a provider record body weight in g, kg, lb or oz, and some
+  send grams. Health Assistant only converts to a biomarker's preferred unit and has no gram
+  unit, so one weight trend would plot 80 (kg) next to 80000 (g). Every body weight (LOINC
+  29463-7 and its measured / stated / estimated siblings) goes over in kg
+  (`phr_sync_weights_converted_total`); other quantities keep their unit.
 - **Provider notes** (DocumentReference with HTML or text) are appended, as plain text, to the
   notes of their visit; a new note re-sends its visit.
 - **Immunizations** go to Health Assistant's Vaccinations, matched to its vaccine catalog by CVX

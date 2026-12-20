@@ -32,6 +32,7 @@ from phr_sync.transform import (
 
 PATIENT = "0b9a6f0e-3c1d-4e8a-9f2b-7d6c5b4a3210"
 SRC = "https://fhir.example.org/R4"
+UCUM = "http://unitsofmeasure.org"
 _URLS = {"YOURPHR_URL": "http://yourphr:8080", "HA_URL": "http://health-assistant-backend:8000"}
 
 
@@ -790,6 +791,75 @@ def test_same_name_and_time_results_are_kept_apart() -> None:
     # Sending only the moved result later still moves it the same way.
     only_c, _ = to_ha_entries(export, source_key=SRC, patient_id=PATIENT, include={"Observation/c"})
     assert only_c[0]["resource"]["effectiveDateTime"] == "2024-05-01T09:30:01Z"
+
+
+@pytest.mark.parametrize(
+    ("quantity", "kg"),
+    [
+        ({"value": 70420.22, "unit": "gram", "system": UCUM, "code": "g"}, 70.42),
+        ({"value": 180, "unit": "lb", "system": UCUM, "code": "[lb_av]"}, 81.647),
+        ({"value": 2800, "unit": "oz", "code": "[oz_av]"}, 79.379),
+        ({"value": 165.5, "unit": "lbs"}, 75.07),
+    ],
+)
+def test_body_weight_goes_over_in_kg(quantity: dict, kg: float) -> None:
+    obs = {
+        "resourceType": "Observation",
+        "id": "w",
+        "code": {"coding": [{"system": "http://loinc.org", "code": "29463-7"}]},
+        "valueQuantity": quantity,
+    }
+    entries, stats = to_ha_entries([obs], source_key=SRC, patient_id=PATIENT)
+    q = entries[0]["resource"]["valueQuantity"]
+    assert q == {"value": kg, "unit": "kg", "system": UCUM, "code": "kg"}
+    assert stats.weights_converted == 1
+
+
+@pytest.mark.parametrize(
+    "obs",
+    [
+        # Already kg.
+        {
+            "code": {"coding": [{"system": "http://loinc.org", "code": "29463-7"}]},
+            "valueQuantity": {"value": 80.1, "unit": "kg", "system": UCUM, "code": "kg"},
+        },
+        # Not a body weight (a lab in grams stays in grams).
+        {
+            "code": {"coding": [{"system": "http://loinc.org", "code": "2885-2"}]},
+            "valueQuantity": {"value": 7, "unit": "g", "system": UCUM, "code": "g"},
+        },
+        # 29463-7 in another code system.
+        {
+            "code": {"coding": [{"system": "urn:local", "code": "29463-7"}, "junk"]},
+            "valueQuantity": {"value": 80000, "unit": "g", "code": "g"},
+        },
+        # A unit system that is not UCUM.
+        {
+            "code": {"coding": [{"system": "http://loinc.org", "code": "29463-7"}]},
+            "valueQuantity": {"value": 80000, "system": "urn:local", "code": "g"},
+        },
+        # No numeric value, or no quantity at all.
+        {
+            "code": {"coding": [{"system": "http://loinc.org", "code": "29463-7"}]},
+            "valueQuantity": {"value": True, "code": "g"},
+        },
+        {
+            "code": {"coding": [{"system": "http://loinc.org", "code": "29463-7"}]},
+            "valueQuantity": {"unit": "g"},
+        },
+        {
+            "code": {"coding": [{"system": "http://loinc.org", "code": "29463-7"}]},
+            "valueString": "refused",
+        },
+        {"valueQuantity": {"value": 80000, "code": "g"}},
+    ],
+)
+def test_other_quantities_are_left_alone(obs: dict) -> None:
+    obs = {"resourceType": "Observation", "id": "o", **obs}
+    entries, stats = to_ha_entries([obs], source_key=SRC, patient_id=PATIENT)
+    body = entries[0]["resource"]
+    assert body.get("valueQuantity") == obs.get("valueQuantity")
+    assert stats.weights_converted == 0
 
 
 # ---- notes, clinical events, condition links ---------------------------------------
