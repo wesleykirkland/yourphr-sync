@@ -292,6 +292,16 @@ class HealthAssistant:
             raise _fail("Health Assistant doctor create", r)
         return r.json()
 
+    def update_doctor(self, doctor_id: str, fields: dict[str, Any]) -> None:
+        r = self.http.put(f"/api/v1/doctors/{doctor_id}", json=fields)
+        if r.status_code >= 400:
+            raise _fail("Health Assistant doctor update", r)
+
+    def delete_doctor(self, doctor_id: str) -> None:
+        r = self.http.delete(f"/api/v1/doctors/{doctor_id}")
+        if r.status_code >= 400 and r.status_code != 404:
+            raise _fail("Health Assistant doctor delete", r)
+
     def organizations(self) -> list[dict[str, Any]]:
         """The account's organizations (facilities), tenant-wide."""
         r = self.http.get("/api/v1/organizations")
