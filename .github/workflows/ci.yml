@@ -32,7 +32,7 @@ jobs:
           git checkout -q --detach FETCH_HEAD
 
       - name: mise bootstrap (tools + .venv)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
           version: 2026.12.16
@@ -78,7 +78,7 @@ jobs:
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
           git checkout -q --detach FETCH_HEAD
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
           version: 2026.12.16
@@ -97,7 +97,7 @@ jobs:
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
           git checkout -q --detach FETCH_HEAD
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
           version: 2026.12.16
