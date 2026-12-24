@@ -12,7 +12,7 @@
 python = "3.14.3"
 uv = "0.14.0"
 arbitre = "3.1.0"     # GitHub Actions linter (actionlint's maintained fork, zizmor's security rules)
-shellcheck = "0.11.0"  # arbitre checks each run: script with it
+shellcheck = "0.12.0"  # arbitre checks each run: script with it
 
 [env]
 # uv uses mise's Python, never a download of its own.
