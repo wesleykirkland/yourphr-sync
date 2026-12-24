@@ -3,7 +3,7 @@
 # secrets into tests/e2e/.env; tests/e2e/test_e2e.py drives it. Everything is
 # synthetic and thrown away afterwards (no volumes outlive `down -v`).
 #
-# Health Assistant is set up as its standalone compose file does it (v0.17.1,
+# Health Assistant is set up as its standalone compose file does it (v0.18.2,
 # docker/docker-compose.standalone.yml): owner and runtime Postgres roles, a
 # one-shot migrate, then the backend. No worker: phr-sync imports synchronously
 # and never asks for OCR.
@@ -11,7 +11,7 @@
 # The versions below are what a release is tested against. Bump them deliberately.
 name: yourphr-sync-e2e
 
-x-ha-image: &ha-image ghcr.io/health-assistant-io/health-assistant/health-assistant-backend:0.17.1
+x-ha-image: &ha-image ghcr.io/health-assistant-io/health-assistant/health-assistant-backend:0.18.2
 
 x-ha-env: &ha-env
   HA_APP_ENV: production

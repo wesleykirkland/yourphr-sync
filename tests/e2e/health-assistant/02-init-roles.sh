@@ -1,5 +1,5 @@
 #!/bin/bash
-# From health-assistant-io/health-assistant v0.17.1, docker/init-roles.sh (Apache-2.0), unchanged.
+# From health-assistant-io/health-assistant v0.18.2, docker/init-roles.sh (Apache-2.0), unchanged.
 # Health Assistant — Postgres role bootstrap (runs once via
 # /docker-entrypoint-initdb.d, on first boot of an empty data volume;
 # extensions are handled by init-db.sql which sorts first).

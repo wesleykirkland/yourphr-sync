@@ -23,7 +23,7 @@ It is not affiliated with either project.
 
 - YourPHR **3.28 or later** for documents (earlier versions work, without them), and an account
   that owns the records.
-- Health Assistant, tested against **0.17.1**, with a patient for the records and a **Manager**
+- Health Assistant, tested against **0.18.2**, with a patient for the records and a **Manager**
   account with access to that patient and **no MFA** (see "Health Assistant credentials").
 - Docker, or Python 3.12+ with [uv](https://docs.astral.sh/uv/).
 
@@ -71,7 +71,7 @@ problem logged).
 
 ### Health Assistant credentials
 
-Health Assistant's bundle import (`POST /api/v1/import/fhir`, through at least 0.16.1) sits behind
+Health Assistant's bundle import (`POST /api/v1/import/fhir`, through 0.18.2) sits behind
 a role check that refuses every API token ("Scoped credentials cannot satisfy a role gate"),
 whatever its permissions. So phr-sync signs in as a user, a Manager, on every pass. The account
 must not require MFA. `PHR_SYNC_HA_API_TOKEN` (an `ha_pat_…` token with `import:fhir` and the
@@ -189,16 +189,16 @@ copies are not recorded as sent, so removing the rule sends them. Counts are in
 - **Provider notes** (DocumentReference with HTML or text) are appended, as plain text, to the
   notes of their visit; a new note re-sends its visit.
 - **Immunizations** go to Health Assistant's Vaccinations, matched to its vaccine catalog by CVX
-  code; a CVX code missing from the catalog is added first. (Health Assistant 0.12.2's catalog
-  create failed on row-level security; phr-sync then logs `cannot add CVX …` and the vaccination
-  lands unlinked. Add that catalog entry by hand.)
+  code; a CVX code missing from the catalog is added first. (Health Assistant 0.12.2 to 0.17.1
+  refused that catalog create on row-level security; phr-sync then logged `cannot add CVX …` and
+  the vaccination landed unlinked. 0.18.2 takes it.)
 - **Everything else** becomes a Health Assistant clinical event: Procedure, ServiceRequest,
   MedicationAdministration, FamilyMemberHistory, CareTeam, Coverage, QuestionnaireResponse,
   Appointment (past and upcoming), and notes with no visit. Each is titled, dated, linked to its
   visit, and names its doctors. An event carries a SNOMED or LOINC code only (Health Assistant
   fails on any other system); every code is kept in `event_metadata.codes`. A coded event is
-  created without its code, then updated with it: Health Assistant 0.17.1 saves a new coded event
-  and then answers 500.
+  created without its code, then updated with it: Health Assistant 0.17.1 and 0.18.2 save a new
+  coded event and then answer 500.
   `event_metadata.phr_sync_key` keeps re-sends on the same event, and one deleted in Health
   Assistant comes back. Conditions are re-linked to their visit, which the import drops.
 - **Doctors and facility on each visit**: added, never removed, and the facility only set on a
