@@ -116,7 +116,7 @@ class HealthAssistant:
     """Health Assistant's bundle import, as a signed-in user or with an API token.
 
     POST /import/fhir sits behind RoleChecker([MANAGER, ADMIN]) (still so in
-    v0.16.1), which refuses every scoped credential ("Scoped credentials cannot
+    v0.18.2), which refuses every scoped credential ("Scoped credentials cannot
     satisfy a role gate") whatever its permissions, so an ha_pat_ token cannot
     import. Until upstream drops that gate, sign in as a Manager account
     (sign_in) instead.

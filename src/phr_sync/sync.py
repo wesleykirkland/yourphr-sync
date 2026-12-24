@@ -651,7 +651,7 @@ def _write_events(
 def _create_event(ha: HealthAssistant, event: dict[str, Any]) -> None:
     """Creates an event, its coding in a second call.
 
-    Health Assistant 0.17.1 saves a new event that has a coding_system, then fails
+    Health Assistant 0.17.1 and 0.18.2 save a new event that has a coding_system, then fails
     serialising it (clinical_event.py to_dict, `self.coding_system.value` on the
     plain string the request carried): HTTP 500 after the commit. An update reloads
     the row first and answers normally. So the event is created without its coding
@@ -799,9 +799,9 @@ def sync_vaccinations(
                 try:
                     created_entry = ha.create_vaccine(entry)
                 except SyncError as exc:
-                    # v0.12.2: the API's catalog create fails on row-level security
-                    # (seed_item_provenance), so a new CVX code may need adding by
-                    # hand (README). The vaccination still lands, unlinked.
+                    # v0.12.2 to v0.17.1: the API's catalog create failed on row-level
+                    # security (seed_item_provenance), so a new CVX code may need adding
+                    # by hand (README). The vaccination still lands, unlinked.
                     log.warning(
                         "source %s: cannot add CVX %s to the vaccine catalog (%s)",
                         sid,

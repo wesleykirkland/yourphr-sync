@@ -206,8 +206,9 @@ def test_create_vaccine(ha: HealthAssistant) -> None:
     try:
         created = ha.create_vaccine(entry)
     except SyncError as exc:
-        # Health Assistant's row-level security on seed_item_provenance refuses it
-        # (since 0.12.2); phr-sync warns and links the vaccination without a catalog entry.
+        # Health Assistant's row-level security on seed_item_provenance refused it
+        # (0.12.2 to 0.17.1, fixed in 0.18); phr-sync then warns and links the
+        # vaccination without a catalog entry.
         pytest.xfail(f"Health Assistant refuses catalog creates: {exc}")
     assert created["id"]
     assert "998" in {c.get("code") for c in ha.vaccine_catalog()}

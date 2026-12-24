@@ -1,4 +1,4 @@
--- From health-assistant-io/health-assistant v0.17.1, docker/init-db.sql (Apache-2.0), unchanged.
+-- From health-assistant-io/health-assistant v0.18.2, docker/init-db.sql (Apache-2.0), unchanged.
 -- Health Assistant Database Initialization
 -- Note: Most of the schema is managed by Alembic migrations.
 -- This script handles environment-level setup that must exist before the app starts.

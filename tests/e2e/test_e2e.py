@@ -219,8 +219,8 @@ def test_vaccinations(first_pass: str, ha: HealthAssistant, patient: str) -> Non
     hep_b = vaccinations[CATALOG_CVX[0]]
     assert hep_b["vaccine_catalog_id"]
     assert hep_b["lot_number"] == "LOT-1"
-    # Not in it, and Health Assistant 0.17.1 refuses to add it: kept without a link.
-    assert vaccinations["158"]["vaccine_catalog_id"] is None
+    # Not in it: phr-sync adds it to the catalog first (0.17.1 refused that), then links it.
+    assert vaccinations["158"]["vaccine_catalog_id"]
     assert all(v["external_id"] for v in vaccinations.values())
 
 
