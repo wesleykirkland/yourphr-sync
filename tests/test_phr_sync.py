@@ -404,6 +404,10 @@ class _VisitsMixin:
             if "organization_id" in fields:
                 exam["organization"] = {"id": fields["organization_id"]}
             return httpx.Response(200, json=exam)
+        if path.startswith("/api/v1/doctors/"):  # PUT: a rename or copied details
+            row = next(d for d in self.doctors if d["id"] == path.rsplit("/", 1)[1])
+            row.update(json.loads(request.content))
+            return httpx.Response(200, json=row)
         table = self.doctors if path == "/api/v1/doctors" else self.orgs
         if request.method == "GET":
             return httpx.Response(200, json=table)
@@ -2012,6 +2016,21 @@ def test_a_pass_reads_the_config_file_and_a_broken_one_fails_it(
     again, metrics = State(state), Metrics()
     with pytest.raises(SyncError, match="config file"):
         _pass(fake, again, metrics, config_file=mapping)
+
+
+def test_a_pass_renames_a_doctor_the_config_names_instead_of_adding_another(
+    tmp_path: Path,
+) -> None:
+    exam_id = _stable_id(SRC, "Encounter", "enc-1")
+    fake = FakeServices([_visit_encounter()])
+    fake.exams[exam_id] = {"id": exam_id, "doctors": [{"id": "doc-1"}], "organization": None}
+    fake.doctors.append({"id": "doc-1", "name": "Smith MD, Jane"})  # as the provider writes it
+    mapping = tmp_path / "config.toml"
+    mapping.write_text("[[doctor]]\nname = 'Jane Smith, MD'\naliases = ['Smith MD, Jane']\n")
+
+    assert _pass(fake, State(tmp_path / "state"), Metrics(), config_file=mapping)
+    assert fake.doctors == [{"id": "doc-1", "name": "Jane Smith, MD"}]
+    assert fake.exams[exam_id]["doctors"] == [{"id": "doc-1"}]
 
 
 def test_the_example_config_file_loads() -> None:

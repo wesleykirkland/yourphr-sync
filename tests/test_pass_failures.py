@@ -116,6 +116,14 @@ def test_a_failing_step_fails_the_source_and_names_its_stage(
     assert State(tmp_path).data["sources"] == {}
 
 
+def test_a_failing_doctor_merge_fails_the_pass_but_the_sources_sync(tmp_path: Path) -> None:
+    metrics = Metrics()
+    assert not _run(Failing([_PROCEDURE], ("GET", "/api/v1/doctors")), tmp_path, metrics)
+    # Before the sources and after them; neither stops the source.
+    assert metrics.get("phr_sync_failures_total", stage="merge_doctors") == 2
+    assert State(tmp_path).data["sources"] != {}
+
+
 def test_a_failing_step_after_an_unchanged_export_also_fails(tmp_path: Path) -> None:
     fake = Failing([_PROCEDURE])
     assert _run(fake, tmp_path, Metrics())

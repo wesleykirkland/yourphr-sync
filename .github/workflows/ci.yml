@@ -18,11 +18,10 @@ concurrency:
 
 jobs:
   check:
+    # main's ruleset requires this name. The SonarCloud scan is the next job.
     name: Lint, test (100% coverage), Codecov, SonarCloud
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
       - name: Checkout (SHA-256 repository)
         run: |
@@ -35,7 +34,7 @@ jobs:
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
-          version: 2026.12.16
+          version: 2026.12.18
           bootstrap: true
           # Only this repo's setup - never [bootstrap] parts from the runner image.
           bootstrap_args: --only tools,task
@@ -54,12 +53,51 @@ jobs:
           # Strict once the token is set; until then an upload problem does not fail CI.
           fail_ci_if_error: ${{ secrets.CODECOV_TOKEN != '' }}
 
+      - name: Keep coverage.xml for the SonarCloud job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 1
+
+  # No stored token: the job's GitHub OIDC identity is exchanged for a SonarCloud token that
+  # lasts 30 minutes and covers this project only. The SonarCloud organization must have
+  # "Enable secretless analysis for GitHub Actions" on. A job of its own, so nothing the
+  # pull request runs (dependencies, tests) can ask GitHub for an identity.
+  sonarcloud:
+    name: SonarCloud scan
+    needs: check
+    # Pull requests from forks get no OIDC identity.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach FETCH_HEAD
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+
+      - name: SonarCloud sign-in (OIDC)
+        id: sonar
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
+        with:
+          project-key: wesleykirkland_yourphr-sync
+          export-env: false
+
       - name: SonarCloud
-        # Not on pull requests from forks, which get no secrets.
-        if: env.SONAR_TOKEN != ''
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ steps.sonar.outputs.sonar-token }}
 
   python:
     name: Tests on Python ${{ matrix.python }}
@@ -81,7 +119,7 @@ jobs:
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
-          version: 2026.12.16
+          version: 2026.12.18
           bootstrap: true
           bootstrap_args: --only tools,task
       - run: mise run test
@@ -100,7 +138,7 @@ jobs:
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
-          version: 2026.12.16
+          version: 2026.12.18
           install_args: python uv
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: mise run image
