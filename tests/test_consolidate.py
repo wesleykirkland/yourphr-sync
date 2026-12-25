@@ -30,6 +30,7 @@ class FakeHA:
         self.doctors = {d["id"]: dict(d) for d in doctors}
         self.exams = {e["id"]: e for e in exams}
         self.puts: list[tuple[str, dict]] = []
+        self.doctor_puts: list[dict] = []
         self.deny: set[str] = set()  # "PUT doctor", "DELETE doctor"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -52,7 +53,8 @@ class FakeHA:
             if f"{method} doctor" in self.deny:
                 return httpx.Response(403, json={"detail": "Access denied"})
             if method == "PUT":
-                self.doctors[did].update(json.loads(request.content))
+                self.doctor_puts.append(json.loads(request.content))
+                self.doctors[did].update(self.doctor_puts[-1])
             elif method == "DELETE":
                 if did not in self.doctors:
                     return httpx.Response(404)
@@ -100,7 +102,14 @@ def test_plan_groups_by_config_names_and_exact_names() -> None:
 def test_the_imported_doctor_is_kept_and_takes_the_configs_name() -> None:
     fake = world()
     stats = consolidate.merge(fake.client(), PATIENT, CONFIG)
-    assert stats == consolidate.MergeStats(groups=1, visits=2, renamed=1, deleted=0, remaining=2)
+    assert stats == consolidate.MergeStats(
+        groups=1,
+        visits=2,
+        renamed=1,
+        deleted=0,
+        remaining=2,
+        rows={"jane smith, md": IMPORTED},
+    )
     assert fake.doctors[IMPORTED]["name"] == "Jane Smith, MD"
     assert {i: [d["id"] for d in e["doctors"]] for i, e in fake.exams.items()} == {
         "e1": [IMPORTED, OTHER],
@@ -140,6 +149,68 @@ def test_a_name_already_right_is_not_renamed() -> None:
         [],
     )
     assert consolidate.merge(fake.client(), PATIENT, CONFIG).renamed == 0
+
+
+def test_a_lone_doctor_takes_the_configs_name_once() -> None:
+    fake = FakeHA([{"id": BY_NAME, "name": "S.,SMITH JANE"}], [])
+    stats = consolidate.merge(fake.client(), PATIENT, CONFIG)
+    assert stats == consolidate.MergeStats(renamed=1, rows={"jane smith, md": BY_NAME})
+    assert fake.doctors[BY_NAME]["name"] == "Jane Smith, MD"
+    assert consolidate.merge(fake.client(), PATIENT, CONFIG) == consolidate.MergeStats()
+
+
+def test_the_doctor_named_right_then_the_most_detailed_is_kept() -> None:
+    raw = {"id": BY_NAME, "name": "S.,SMITH JANE", "phone": "1", "email": "a@b.example"}
+    right = {"id": BY_NAME_2, "name": "Jane Smith, MD"}
+    other = {"id": OTHER, "name": "Jane L Smith"}
+    (g,) = consolidate.plan([raw, right, other], CONFIG)
+    assert g.keep["id"] == BY_NAME_2
+    (g,) = consolidate.plan([other, raw], CONFIG)
+    assert g.keep["id"] == BY_NAME
+
+
+def _detailed(**details: str) -> FakeHA:
+    return FakeHA(
+        [
+            {"id": IMPORTED, "name": "Jane L Smith", "phone": "own"},
+            {"id": BY_NAME, "name": "Jane Smith, MD", "phone": "other", **details},
+        ],
+        [],
+    )
+
+
+def test_the_keeper_takes_the_details_it_lacks_the_licence_last() -> None:
+    fake = _detailed(specialty_concept_id="c-1", license_number="L1", office_details="NPI: 1")
+    consolidate.merge(fake.client(), PATIENT, CONFIG)
+    assert fake.doctors[IMPORTED] == {
+        "id": IMPORTED,
+        "name": "Jane Smith, MD",
+        "phone": "own",
+        "specialty_concept_id": "c-1",
+        "license_number": "L1",
+        "office_details": "NPI: 1",
+    }
+    assert [sorted(f) for f in fake.doctor_puts] == [
+        ["office_details", "specialty_concept_id"],
+        ["license_number"],
+        ["name"],
+    ]
+    consolidate.merge(fake.client(), PATIENT, CONFIG)
+    assert len(fake.doctor_puts) == 3  # the duplicate is still there; nothing left to copy
+
+
+def test_a_licence_without_a_specialty_is_not_copied() -> None:
+    fake = _detailed(license_number="L1")
+    consolidate.merge(fake.client(), PATIENT, CONFIG)
+    assert "license_number" not in fake.doctors[IMPORTED]
+
+
+def test_refused_details_are_logged(caplog: pytest.LogCaptureFixture) -> None:
+    fake = _detailed(office_details="NPI: 1")
+    fake.deny = {"PUT doctor"}
+    with caplog.at_level(logging.WARNING, logger="phr_sync"):
+        consolidate.merge(fake.client(), PATIENT, CONFIG)
+    assert "cannot copy details" in caplog.text
 
 
 def test_a_refused_rename_or_delete_is_logged_and_the_merge_carries_on(
@@ -185,18 +256,22 @@ def test_the_merge_setting_defaults_on_and_is_validated() -> None:
 def test_a_pass_merges_unless_switched_off_and_counts_it() -> None:
     fake = world()
     metrics = Metrics()
-    assert _merge_doctors(_cfg("true"), metrics, fake.client(), CONFIG) is True
+    assert _merge_doctors(_cfg("true"), metrics, fake.client(), CONFIG) is not None
     text = metrics.render()
     assert 'phr_sync_doctors_merged_total{what="visits"} 2' in text
     assert "phr_sync_duplicate_doctors 2" in text
     untouched = world()
-    assert _merge_doctors(_cfg("false"), Metrics(), untouched.client(), CONFIG) is True
+    assert (
+        _merge_doctors(_cfg("false"), Metrics(), untouched.client(), CONFIG)
+        == consolidate.MergeStats()
+    )
     assert untouched.puts == []
 
 
 def test_a_merge_with_nothing_to_merge_is_quiet() -> None:
     fake = FakeHA([{"id": OTHER, "name": "Only One"}], [])
-    assert _merge_doctors(_cfg("true"), Metrics(), fake.client(), DoctorMap()) is True
+    stats = _merge_doctors(_cfg("true"), Metrics(), fake.client(), DoctorMap())
+    assert stats == consolidate.MergeStats()
 
 
 def test_a_health_assistant_failure_fails_the_pass_not_the_process() -> None:
@@ -205,7 +280,7 @@ def test_a_health_assistant_failure_fails_the_pass_not_the_process() -> None:
 
     ha = HealthAssistant("http://ha", host="ha", token="t", transport=httpx.MockTransport(broken))
     metrics = Metrics()
-    assert _merge_doctors(_cfg("true"), metrics, ha, CONFIG) is False
+    assert _merge_doctors(_cfg("true"), metrics, ha, CONFIG) is None
     assert 'stage="merge_doctors"' in metrics.render()
     with pytest.raises(SyncError):
         consolidate.merge(ha, PATIENT, CONFIG)

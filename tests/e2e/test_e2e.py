@@ -338,3 +338,32 @@ def test_old_immunization_events_are_retired(
     admin.close()
     assert old not in {e["id"] for e in ha.events(patient)}
     assert len(_vaccinations(ha, patient)) == 2
+
+
+def test_a_duplicate_doctors_details_and_visits_move_to_the_one_kept(
+    first_pass: str, stack: Stack, ha: HealthAssistant, patient: str
+) -> None:
+    specialty = _get(ha, "/concepts", kind="specialty")
+    specialty = (specialty if isinstance(specialty, list) else specialty["items"])[0]["id"]
+    # The provider's spelling (an alias in the config file), with details the kept one lacks.
+    dup = ha.create_doctor({"name": "SMITH, JANE MD", "phone": "555-0100"})["id"]
+    ha.update_doctor(dup, {"specialty_concept_id": specialty})
+    ha.update_doctor(dup, {"license_number": "E2E-1"})
+    visit = _visits(ha, patient)["2024-06-10"]
+    (jane,) = [d["id"] for d in visit["doctors"]]
+    ha.update_examination(visit["id"], {"doctor_ids": [jane, dup]})
+
+    log = _ok(stack.sync())
+    assert "cannot copy details" not in log, log[-4000:]
+    assert [d["id"] for d in _visits(ha, patient)["2024-06-10"]["doctors"]] == [jane]
+    (kept,) = [d for d in ha.doctors() if d["id"] == jane]
+    assert (kept["name"], kept["phone"], kept["license_number"], kept["specialty_concept_id"]) == (
+        "Jane Smith, MD",
+        "555-0100",
+        "E2E-1",
+        specialty,
+    )
+    # The leftover (a Manager cannot delete it) is not put back on the visit.
+    before = _snapshot(ha, patient)
+    _ok(stack.sync())
+    assert _snapshot(ha, patient) == before

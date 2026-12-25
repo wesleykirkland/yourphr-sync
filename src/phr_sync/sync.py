@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -580,7 +580,7 @@ def _sync_extras(
     metrics.set("phr_sync_attachments_unreachable", xstats.attachments_unreachable, source=sid)
     log_doctors(sid, resources, doctor_names)
     if not _sync_visits(
-        cfg, metrics, sid=sid, key=key, resources=resources, ha=ha, doctor_names=doctor_names
+        cfg, metrics, sid=sid, key=key, resources=resources, ha=ha, doctors=doctors
     ):
         return False
     vaccinations = sync_vaccinations(cfg, metrics, sid=sid, key=key, resources=resources, ha=ha)
@@ -739,7 +739,7 @@ def _sync_visits(
     key: str,
     resources: list[dict[str, Any]],
     ha: HealthAssistant,
-    doctor_names: dict[str, str],
+    doctors: DoctorMap,
 ) -> bool:
     """Doctors and facility on each visit: the Encounter import keeps neither
     (visits.py). False on failure (logged and counted)."""
@@ -750,7 +750,8 @@ def _sync_visits(
                 ha=ha,
                 patient_id=cfg.ha_patient_id,
                 source_key=key,
-                doctor_names=doctor_names,
+                doctor_names=doctors.for_source(key),
+                doctor_rows=doctors.rows,
             )
             step.set_attribute("phr_sync.visits_updated", vstats.updated)
     except SyncError as exc:
@@ -969,7 +970,12 @@ def run_pass(
         sources = yourphr.sources()
     metrics.set("phr_sync_sources", len(sources))
     telemetry.trace.get_current_span().set_attribute("phr_sync.sources", len(sources))
-    ok = True
+    # Before the sources, so their visits find each doctor under the config's name. A failure
+    # fails the pass, but the sources still sync.
+    before = _merge_doctors(cfg, metrics, ha, doctors)
+    ok = before is not None
+    if before is not None:
+        doctors = replace(doctors, rows=before.rows)
     peers = Peers(yourphr, sources) if doctors.duplicates else None
     for source in sources:
         ok = (
@@ -986,14 +992,16 @@ def run_pass(
             )
             and ok
         )
-    return _merge_doctors(cfg, metrics, ha, doctors) and ok
+    return _merge_doctors(cfg, metrics, ha, doctors) is not None and ok
 
 
-def _merge_doctors(cfg: Config, metrics: Metrics, ha: HealthAssistant, doctors: DoctorMap) -> bool:
-    """One doctor per person, once per pass, after every source has written its visits.
-    False on failure (logged and counted)."""
+def _merge_doctors(
+    cfg: Config, metrics: Metrics, ha: HealthAssistant, doctors: DoctorMap
+) -> consolidate.MergeStats | None:
+    """One doctor per person, before the sources and again after them (consolidate.py).
+    None on failure (logged and counted)."""
     if cfg.merge_doctors == "false":
-        return True
+        return consolidate.MergeStats()
     try:
         with telemetry.span("health-assistant merge doctors"):
             stats = consolidate.merge(
@@ -1002,7 +1010,7 @@ def _merge_doctors(cfg: Config, metrics: Metrics, ha: HealthAssistant, doctors: 
     except SyncError as exc:
         log.exception("merge doctors: %s", exc)
         metrics.inc("phr_sync_failures_total", stage="merge_doctors")
-        return False
+        return None
     for what, n in (
         ("visits", stats.visits),
         ("renamed", stats.renamed),
@@ -1010,7 +1018,7 @@ def _merge_doctors(cfg: Config, metrics: Metrics, ha: HealthAssistant, doctors: 
     ):
         metrics.inc("phr_sync_doctors_merged_total", n, what=what)
     metrics.set("phr_sync_duplicate_doctors", stats.remaining)
-    if stats.groups:
+    if stats.groups or stats.renamed:
         log.info(
             "doctors: %d people are on several doctor records; %d visits now name one, "
             "%d renamed, %d duplicates deleted, %d remain (PHR_SYNC_MERGE_DOCTORS=delete "
@@ -1021,7 +1029,7 @@ def _merge_doctors(cfg: Config, metrics: Metrics, ha: HealthAssistant, doctors: 
             stats.deleted,
             stats.remaining,
         )
-    return True
+    return stats
 
 
 @contextmanager

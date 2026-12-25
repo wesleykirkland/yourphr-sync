@@ -378,6 +378,24 @@ class _HA:
         self.writes.append((exam_id, fields))
 
 
+def test_apply_links_the_kept_doctor_not_a_leftover_duplicate() -> None:
+    exam = stable_id(SRC, "Encounter", "e1")
+    imported = stable_id(SRC, "Practitioner", "dr1")
+    ha = _HA(
+        exams=[{"id": exam, "doctors": [{"id": "kept"}]}],
+        doctors=[{"id": imported, "name": "Dr. One"}, {"id": "kept", "name": "Dr. One"}],
+        orgs=[],
+    )
+    stats = visits.apply(
+        [visits.Visit(exam, [("dr1", "Dr. One")], "", "", None)],
+        ha=ha,  # type: ignore[arg-type]
+        patient_id=PATIENT,
+        source_key=SRC,
+        doctor_rows={"dr. one": "kept"},
+    )
+    assert (ha.writes, stats.updated) == ([], 0)
+
+
 def test_apply_reuses_imported_doctors_and_organizations_and_existing_names() -> None:
     exam = stable_id(SRC, "Encounter", "e1")
     exam2 = stable_id(SRC, "Encounter", "e2")

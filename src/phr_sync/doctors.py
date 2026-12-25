@@ -80,6 +80,8 @@ class Doctor:
 class DoctorMap:
     doctors: tuple[Doctor, ...] = field(default_factory=tuple)
     duplicates: tuple[DuplicateRule, ...] = field(default_factory=tuple)
+    # _key(name) -> the Health Assistant doctor kept for it (consolidate.MergeStats.rows).
+    rows: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None) -> DoctorMap:

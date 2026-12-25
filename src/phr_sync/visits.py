@@ -326,12 +326,24 @@ class _Writer:
     """The examination fields one Visit adds, creating the doctors and organizations it
     names that Health Assistant does not have yet (once each)."""
 
-    def __init__(self, ha: HealthAssistant, source_key: str, stats: VisitStats) -> None:
+    def __init__(
+        self,
+        ha: HealthAssistant,
+        source_key: str,
+        stats: VisitStats,
+        doctor_rows: dict[str, str] | None = None,
+    ) -> None:
         self.ha, self.source_key, self.stats = ha, source_key, stats
+        self.doctor_rows = doctor_rows or {}
         self.doctors = _Names(ha.doctors())
         self.orgs = _Names(ha.organizations())
 
     def doctor_id(self, rid: str | None, name: str) -> str:
+        # The doctor consolidate.py kept, before any other row that matches: a duplicate it
+        # could not delete would be put back on the visit, and taken off again, every pass.
+        kept = self.doctor_rows.get(_key(name))
+        if kept is not None:
+            return kept
         if rid is not None:
             imported = stable_id(self.source_key, "Practitioner", rid)
             if imported in self.doctors.ids:
@@ -380,7 +392,12 @@ class _Writer:
 
 
 def apply(
-    visits: list[Visit], *, ha: HealthAssistant, patient_id: str, source_key: str
+    visits: list[Visit],
+    *,
+    ha: HealthAssistant,
+    patient_id: str,
+    source_key: str,
+    doctor_rows: dict[str, str] | None = None,
 ) -> VisitStats:
     stats = VisitStats(visits=len(visits))
     if not visits:
@@ -390,7 +407,7 @@ def apply(
     visits = [v for v in visits if v.exam_id in exams]
     if not visits:
         return stats
-    writer = _Writer(ha, source_key, stats)
+    writer = _Writer(ha, source_key, stats, doctor_rows)
     for v in visits:
         fields = writer.changes(v, exams[v.exam_id])
         if fields:
@@ -406,10 +423,12 @@ def sync_visits(
     patient_id: str,
     source_key: str,
     doctor_names: dict[str, str] | None = None,
+    doctor_rows: dict[str, str] | None = None,
 ) -> VisitStats:
     return apply(
         plan(resources, source_key=source_key, doctor_names=doctor_names),
         ha=ha,
         patient_id=patient_id,
         source_key=source_key,
+        doctor_rows=doctor_rows,
     )

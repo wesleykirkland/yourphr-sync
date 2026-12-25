@@ -138,11 +138,13 @@ config file replaces whichever was found. Generic displays ("Physician", "Provid
 ### One doctor per person
 
 Providers spell a doctor several ways (`Jane Smith, MD`, `S.,SMITH JANE`), and a doctor
-created from a visit's name sits beside the imported Practitioner of the same name. After every source
-has written its visits, phr-sync merges doctors that are the same name (case and spacing aside) or that
+created from a visit's name sits beside the imported Practitioner of the same name. Before the sources
+sync and again after, phr-sync merges doctors that are the same name (case and spacing aside) or that
 the config file gives the same `name` or `aliases`. Each group keeps one doctor (the imported
-Practitioner when there is one), renamed to the config's `name`, and every visit of the patient that named
-a duplicate names the keeper instead. It is on by default; `PHR_SYNC_MERGE_DOCTORS=false` turns it off.
+Practitioner when there is one), renamed to the config's `name` and given any specialty, licence, phone or
+other detail it lacks and a duplicate has, and every visit of the patient that named a duplicate names the
+keeper instead. A doctor with no duplicate is renamed too, so to rename one, change `name` in the config
+file and add the old name to `aliases`. It is on by default; `PHR_SYNC_MERGE_DOCTORS=false` turns it off.
 `phr_sync_doctors_merged_total{what}` counts the work and `phr_sync_duplicate_doctors` the duplicates left.
 
 Duplicates are **not deleted** unless you set `PHR_SYNC_MERGE_DOCTORS=delete`, because doctors are shared
