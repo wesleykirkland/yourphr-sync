@@ -105,7 +105,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        python: ["3.12", "3.13"]
+        python: ["3.12", "3.13", "3.14"]
     env:
       # Overrides mise.toml's pin for this job only (the image uses the pin).
       MISE_PYTHON_VERSION: ${{ matrix.python }}

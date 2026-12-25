@@ -5,8 +5,8 @@
 #
 # CI runs the same `mise bootstrap` (jdx/mise-action, bootstrap: true) and the same
 # tasks, so a workstation and a runner reach the same state the same way. The
-# Dockerfile takes these pins as build args (`mise run image`); a test keeps its
-# defaults equal to them.
+# Dockerfile takes the Python and uv versions as build args (`mise run image`); a test
+# keeps its uv default equal to this one.
 
 [tools]
 python = "3.15.3"

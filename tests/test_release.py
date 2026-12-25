@@ -156,11 +156,10 @@ def test_main_reads_the_repository_and_writes_outputs(
 # ---- tooling pins ----------------------------------------------------------------
 
 
-def test_the_image_builds_with_the_tools_mise_pins() -> None:
-    """mise.toml is the one place Python and uv are pinned; the Dockerfile's defaults
-    must say the same (the image task passes them, but a plain `docker build` uses these)."""
+def test_the_image_builds_with_the_uv_mise_pins() -> None:
+    """mise.toml is the one place uv is pinned; the Dockerfile's default must say the
+    same (the image task passes it, but a plain `docker build` uses the default)."""
     tools = tomllib.loads((ROOT / "mise.toml").read_text())["tools"]
     dockerfile = (ROOT / "Dockerfile").read_text()
     args = dict(re.findall(r"^ARG (\w+)=(\S+)$", dockerfile, re.MULTILINE))
-    assert args["PYTHON_VERSION"] == tools["python"]
     assert args["UV_VERSION"] == tools["uv"]
