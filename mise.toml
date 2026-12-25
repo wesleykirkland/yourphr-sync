@@ -5,11 +5,11 @@
 #
 # CI runs the same `mise bootstrap` (jdx/mise-action, bootstrap: true) and the same
 # tasks, so a workstation and a runner reach the same state the same way. The
-# Dockerfile takes these pins as build args (`mise run image`); a test keeps its
-# defaults equal to them.
+# Dockerfile takes the Python and uv versions as build args (`mise run image`); a test
+# keeps its uv default equal to this one.
 
 [tools]
-python = "3.14.3"
+python = "3.15.3"
 uv = "0.14.0"
 arbitre = "3.1.0"     # GitHub Actions linter (actionlint's maintained fork, zizmor's security rules)
 shellcheck = "0.12.0"  # arbitre checks each run: script with it
