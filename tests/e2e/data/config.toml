@@ -1,9 +1,9 @@
 # The e2e config file (invented people). One doctor named by a bare Practitioner id,
-# one whose provider-written display is renamed.
+# one whose provider-written display is renamed (by a pattern).
 [[doctor]]
 name = "Robert Lee, DPM"
 ids = ["e2e-pr-7"]
 
 [[doctor]]
 name = "Jane Smith, MD"
-aliases = ["SMITH, JANE MD"]
+aliases = ['/smith, jane\b.*/']

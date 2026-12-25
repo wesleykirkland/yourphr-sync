@@ -1,4 +1,4 @@
-"""The config file: who a provider's Practitioner ids are, one name per doctor, and which
+r"""The config file: who a provider's Practitioner ids are, one name per doctor, and which
 entries are copies of another source's.
 
 Some providers never name the doctors on a visit. athenahealth writes bare
@@ -21,7 +21,9 @@ It is TOML, one ``[[doctor]]`` table per person::
 - ``ids`` match a Practitioner reference's id (``Practitioner/`` optional), case and
   spacing aside. A configured id wins over every other name for it.
 - ``aliases`` match a name a provider writes for someone, case and spacing aside,
-  and replace it with ``name``.
+  and replace it with ``name``. One between slashes is a regular expression that must
+  match the whole name, whatever its case: ``'/S\.,\s*Smith Jane.*/'`` (single quotes,
+  so TOML leaves the backslashes alone).
 - ``source`` scopes the entry to the sources it names. Practitioner ids are only
   unique within one EHR, so scope ids that are short or generic (``12345``).
 
@@ -44,13 +46,15 @@ A copy is skipped only when its original is found; without one it is kept.
 
 from __future__ import annotations
 
+import re
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from phr_sync.filters import DuplicateRule
-from phr_sync.visits import _clean, _key
+from phr_sync.visits import DoctorNames, _clean, _key
 
 _FIELDS = {"name", "ids", "aliases", "source"}
 _DUPLICATE_FIELDS = {"name", "provider", "of", "in", "match"}
@@ -65,12 +69,47 @@ class DoctorsFileError(ValueError):
         self.problems = problems
 
 
+def _regex(alias: str) -> str | None:
+    """What is between the slashes of an alias written ``/regex/``; None for a plain name."""
+    if len(alias) < 2 or not (alias.startswith("/") and alias.endswith("/")):
+        return None
+    return alias[1:-1]
+
+
+def _patterns(doctors: Iterable[Doctor]) -> list[tuple[re.Pattern[str], str]]:
+    return [(p, d.name) for d in doctors for p in d.patterns]
+
+
+def _bad_patterns(aliases: tuple[str, ...], label: str) -> list[str]:
+    out = []
+    for alias in aliases:
+        regex = _regex(alias)
+        if regex is None:
+            continue
+        try:
+            # One that matches "" (".*", or a slip like "//") would rename everybody.
+            if re.compile(regex, re.IGNORECASE).fullmatch(""):
+                out.append(f"{label}: alias {alias!r} matches an empty name")
+        except re.error as exc:
+            out.append(f"{label}: alias {alias!r} is not a valid regular expression ({exc})")
+    return out
+
+
 @dataclass(frozen=True)
 class Doctor:
     name: str
     ids: tuple[str, ...] = ()
     aliases: tuple[str, ...] = ()
     source: str = ""
+
+    @property
+    def exact_aliases(self) -> tuple[str, ...]:
+        return tuple(a for a in self.aliases if _regex(a) is None)
+
+    @property
+    def patterns(self) -> tuple[re.Pattern[str], ...]:
+        """The aliases written as ``/regex/``. Checked when the file was read."""
+        return tuple(re.compile(r, re.IGNORECASE) for a in self.aliases if (r := _regex(a)))
 
     def applies_to(self, source_key: str) -> bool:
         return not self.source or self.source.casefold() in source_key.casefold()
@@ -80,6 +119,8 @@ class Doctor:
 class DoctorMap:
     doctors: tuple[Doctor, ...] = field(default_factory=tuple)
     duplicates: tuple[DuplicateRule, ...] = field(default_factory=tuple)
+    # _key(name) -> the Health Assistant doctor kept for it (consolidate.MergeStats.rows).
+    rows: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None) -> DoctorMap:
@@ -125,15 +166,21 @@ class DoctorMap:
             raise DoctorsFileError(problems)
         return cls(tuple(doctors), tuple(duplicates))
 
-    def for_source(self, source_key: str) -> dict[str, str]:
-        """``_key(id or written name) -> name`` for one source (visits.Directory)."""
-        out: dict[str, str] = {}
-        for doctor in self.doctors:
-            if not doctor.applies_to(source_key):
-                continue
-            for key in (*doctor.ids, *doctor.aliases):
-                out[_key(key)] = doctor.name
-        return out
+    def for_source(self, source_key: str) -> DoctorNames:
+        """What the file calls each id and written name, for one source (visits.Directory)."""
+        mine = [d for d in self.doctors if d.applies_to(source_key)]
+        return DoctorNames(
+            {_key(key): d.name for d in mine for key in (*d.ids, *d.exact_aliases)},
+            _patterns(mine),
+        )
+
+    def written_names(self) -> DoctorNames:
+        """What the file calls each written name, in any source (consolidate.py: a doctor in
+        Health Assistant does not say which source named them)."""
+        return DoctorNames(
+            {_key(n): d.name for d in self.doctors for n in (d.name, *d.exact_aliases)},
+            _patterns(self.doctors),
+        )
 
     def __len__(self) -> int:
         return len(self.doctors)
@@ -176,6 +223,7 @@ def _doctor(table: Any, what: str, problems: list[str]) -> Doctor | None:
         for i in _strings(table.get("ids"), f"{label}: 'ids'", problems)
     )
     aliases = _strings(table.get("aliases"), f"{label}: 'aliases'", problems)
+    problems.extend(_bad_patterns(aliases, label))
     source = table.get("source", "")
     if not isinstance(source, str):
         problems.append(f"{label}: 'source' must be a string")

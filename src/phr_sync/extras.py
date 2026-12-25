@@ -610,7 +610,7 @@ def to_events(
     source_key: str,
     patient_id: str,
     stats: ExtrasStats,
-    doctor_names: dict[str, str] | None = None,
+    doctor_names: visits.DoctorNames | None = None,
 ) -> list[dict[str, Any]]:
     """Clinical-event payloads (ClinicalEventCreate) for what the bundle cannot carry."""
     encounters = _encounter_ids(resources)
