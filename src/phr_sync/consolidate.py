@@ -81,17 +81,17 @@ def _rank(row: dict[str, Any], key: str) -> tuple[bool, bool, int, str]:
 
 def plan(rows: list[dict[str, Any]], doctors: DoctorMap) -> list[Group]:
     """The doctors that are one person, and each lone doctor the config renames."""
-    named = {_key(n): d.name for d in doctors.doctors for n in (d.name, *d.aliases)}
+    names = doctors.written_names()
     buckets: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         if row.get("id") and _clean(row.get("name")):
-            key = _key(named.get(_key(row["name"]), row["name"]))
+            key = _key(names.of(_clean(row["name"])))
             buckets.setdefault(key, []).append(row)
     groups = []
     for key, members in buckets.items():
         members.sort(key=lambda r: _rank(r, key))
         keep, rest = members[0], members[1:]
-        name = named.get(_key(keep["name"]), _clean(keep["name"]))
+        name = names.of(_clean(keep["name"]))
         if rest or _clean(keep["name"]) != name:
             groups.append(Group(name, keep, rest))
     return sorted(groups, key=lambda g: g.name)

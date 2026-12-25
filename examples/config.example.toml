@@ -5,6 +5,8 @@
 #   name     the one name Health Assistant shows for them (required)
 #   ids      Practitioner ids as the provider writes them ("Practitioner/" optional)
 #   aliases  names a provider writes for them; each is replaced by `name`
+#            /between slashes/ is a regular expression for the whole name; put it in
+#            single quotes, which leave backslashes alone
 #   source   optional: only for sources whose FHIR base URL contains this text
 # Give at least one of ids / aliases. Matching ignores case and spacing.
 #
@@ -28,7 +30,7 @@ aliases = [
 # One person, several spellings across providers, no ids needed.
 [[doctor]]
 name = "Robert Lee, DPM"
-aliases = ["ROBERT LEE, DPM", "L.,Lee ROBERT LEE DPM"]
+aliases = ["ROBERT LEE, DPM", '/L\.,\s*Lee ROBERT.*/']
 
 # A bare numeric id is only unique within one EHR: scope it to that source.
 [[doctor]]

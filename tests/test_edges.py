@@ -540,3 +540,65 @@ def test_a_dosage_that_fits_is_left_alone(dosages: list | None) -> None:
     (entry,), _ = transform.to_ha_entries([res], source_key="k", patient_id="p")
     assert entry["resource"].get("dosageInstruction") == dosages
     assert "note" not in entry["resource"]
+
+
+# ---- aliases written as /regex/ ----------------------------------------------------
+
+_PATTERNS = r"""
+[[doctor]]
+name = "Jane Smith, MD"
+ids = ["pr-1"]
+aliases = ['/S\.,\s*Smith Jane.*/', "Exact Name"]
+
+[[doctor]]
+name = "Janet Smith, NP"
+aliases = ['/.*Smith Janet.*/', '/exact .*/', '/jane smith.*/']
+
+[[doctor]]
+name = "Scoped Person"
+aliases = ['/scoped.*/']
+source = "elsewhere"
+"""
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [
+        ("S.,Smith Jane  Smith MD", "Jane Smith, MD"),
+        ("s., SMITH JANE", "Jane Smith, MD"),
+        ("Dr S.,Smith Jane", "Dr S.,Smith Jane"),  # the whole name, not a part of it
+        ("exact name", "Jane Smith, MD"),  # a plain alias wins over a pattern
+        ("jane smith, md", "jane smith, md"),  # someone's configured name is theirs
+        ("pr-1x", "pr-1x"),
+        ("Scoped Doctor", "Scoped Doctor"),  # another source's pattern
+    ],
+)
+def test_a_pattern_alias_names_whole_names(written: str, name: str) -> None:
+    assert doctors.DoctorMap.parse(_PATTERNS).for_source(SRC).of(written) == name
+
+
+def test_a_name_two_doctors_patterns_match_is_left_alone_and_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    names = doctors.DoctorMap.parse(_PATTERNS).for_source(SRC)
+    assert names.of("S.,Smith Janet") == "S.,Smith Janet"
+    assert names.of("S.,Smith Janet") == "S.,Smith Janet"
+    assert caplog.text.count("left as written") == 1
+
+
+@pytest.mark.parametrize(
+    ("alias", "problem"),
+    [
+        ("/(/", "is not a valid regular expression"),
+        ("/.*/", "matches an empty name"),
+        ("//", "matches an empty name"),
+    ],
+)
+def test_a_bad_pattern_is_a_config_problem(alias: str, problem: str) -> None:
+    with pytest.raises(doctors.DoctorsFileError, match=problem):
+        doctors.DoctorMap.parse(f"[[doctor]]\nname = 'A'\naliases = ['{alias}']")
+
+
+def test_a_single_slash_is_a_plain_alias() -> None:
+    names = doctors.DoctorMap.parse("[[doctor]]\nname = 'A'\naliases = ['/']").for_source(SRC)
+    assert names.of("/") == "A"

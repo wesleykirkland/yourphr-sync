@@ -506,7 +506,9 @@ def _import_entries(
 DOCTORS_LOGGED = 12
 
 
-def log_doctors(sid: str, resources: list[dict[str, Any]], doctor_names: dict[str, str]) -> None:
+def log_doctors(
+    sid: str, resources: list[dict[str, Any]], doctor_names: visits.DoctorNames
+) -> None:
     """Who a source's records name, and which Practitioner ids nothing names (the ones
     the config file could fill in), most visits first."""
     named, unnamed = visits.doctor_report(resources, visits.Directory.of(resources, doctor_names))
@@ -617,7 +619,7 @@ def _write_events(
     resources: list[dict[str, Any]],
     existing: list[dict[str, Any]],
     xstats: extras.ExtrasStats,
-    doctor_names: dict[str, str],
+    doctor_names: visits.DoctorNames,
 ) -> int:
     """Creates the events Health Assistant lacks and updates those whose digest
     changed. Returns how many were written."""

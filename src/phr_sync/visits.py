@@ -68,6 +68,46 @@ def _key(name: str) -> str:
     return _clean(name).casefold()
 
 
+class DoctorNames(dict[str, str]):
+    """The config file for one source: ``_key(id or written name) -> name``, and the aliases
+    written as ``/regex/``, which match a whole name (never an id)."""
+
+    def __init__(
+        self,
+        exact: dict[str, str] | None = None,
+        patterns: Iterable[tuple[re.Pattern[str], str]] = (),
+    ) -> None:
+        super().__init__(exact or {})
+        self.patterns = tuple(patterns)
+        self._matched: dict[str, str] = {}
+
+    def of(self, name: str) -> str:
+        """The configured name for a name a provider wrote, or that name itself. An exact alias
+        wins, then a name the file already gives someone, then a pattern. A name that patterns
+        of two doctors match is left alone: linking a visit to the wrong one is worse."""
+        key = _key(name)
+        if key in self:
+            return self[key]
+        if key not in self._matched:
+            self._matched[key] = self._by_pattern(name)
+        return self._matched[key] or name
+
+    def _by_pattern(self, name: str) -> str:
+        if not self.patterns or _key(name) in {_key(n) for n in self._people()}:
+            return ""
+        found = {_key(n): n for p, n in self.patterns if p.fullmatch(_clean(name))}
+        if len(found) > 1:
+            log.warning(
+                "config file: %r matches the patterns of %s; left as written",
+                name,
+                " and ".join(repr(n) for n in found.values()),
+            )
+        return next(iter(found.values())) if len(found) == 1 else ""
+
+    def _people(self) -> list[str]:
+        return [*self.values(), *(n for _, n in self.patterns)]
+
+
 def person_name(resource: dict[str, Any]) -> str:
     """A Practitioner's name: its first HumanName's text, else prefix given family suffix."""
     for name in resource.get("name") or []:
@@ -119,15 +159,13 @@ class Directory:
     locations: dict[str, str] = field(default_factory=dict)
     organizations: dict[str, str] = field(default_factory=dict)
     # The config file, for this source: _key(Practitioner id or written name) -> name.
-    names: dict[str, str] = field(default_factory=dict)
+    names: DoctorNames = field(default_factory=DoctorNames)
     # Practitioner id -> a name written for it on some reference (athena's CareTeam).
     seen_as: dict[str, str] = field(default_factory=dict)
 
     @classmethod
-    def of(
-        cls, resources: Iterable[dict[str, Any]], names: dict[str, str] | None = None
-    ) -> Directory:
-        d = cls(names=dict(names or {}))
+    def of(cls, resources: Iterable[dict[str, Any]], names: DoctorNames | None = None) -> Directory:
+        d = cls(names=DoctorNames() if names is None else names)
         for r in resources:
             d._note_displays(r)
             d._add_record(r)
@@ -179,7 +217,7 @@ class Directory:
             name = self.practitioners[rid]
         else:
             name = _display(ref) or self.seen_as.get(rid or "", "")
-        return self.names.get(_key(name), name)
+        return self.names.of(name)
 
 
 def _doctors_in(resource: dict[str, Any], directory: Directory) -> set[tuple[bool, str]]:
@@ -241,7 +279,7 @@ def plan(
     resources: list[dict[str, Any]],
     *,
     source_key: str,
-    doctor_names: dict[str, str] | None = None,
+    doctor_names: DoctorNames | None = None,
 ) -> list[Visit]:
     """Pure: the doctors and facility each Encounter names."""
     d = Directory.of(resources, doctor_names)
@@ -422,7 +460,7 @@ def sync_visits(
     ha: HealthAssistant,
     patient_id: str,
     source_key: str,
-    doctor_names: dict[str, str] | None = None,
+    doctor_names: DoctorNames | None = None,
     doctor_rows: dict[str, str] | None = None,
 ) -> VisitStats:
     return apply(

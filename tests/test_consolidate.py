@@ -169,6 +169,16 @@ def test_the_doctor_named_right_then_the_most_detailed_is_kept() -> None:
     assert g.keep["id"] == BY_NAME
 
 
+def test_a_pattern_alias_merges_every_spelling_it_matches() -> None:
+    config = DoctorMap.parse(
+        "[[doctor]]\nname = 'Jane Smith, MD'\naliases = ['/(S\\.,)?\\s*(Smith Jane|Jane L).*/']"
+    )
+    fake = world()
+    assert consolidate.merge(fake.client(), PATIENT, config).remaining == 2
+    assert fake.doctors[IMPORTED]["name"] == "Jane Smith, MD"
+    assert fake.exams["e3"]["doctors"] == [{"id": OTHER}]
+
+
 def _detailed(**details: str) -> FakeHA:
     return FakeHA(
         [
