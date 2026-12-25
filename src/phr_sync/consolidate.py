@@ -79,6 +79,10 @@ def _rank(row: dict[str, Any], key: str) -> tuple[bool, bool, int, str]:
     return not _imported(row), _key(row["name"]) != key, -details, str(row["id"])
 
 
+def _keeper_first(members: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+    return sorted(members, key=lambda r: _rank(r, key))
+
+
 def plan(rows: list[dict[str, Any]], doctors: DoctorMap) -> list[Group]:
     """The doctors that are one person, and each lone doctor the config renames."""
     names = doctors.written_names()
@@ -89,8 +93,7 @@ def plan(rows: list[dict[str, Any]], doctors: DoctorMap) -> list[Group]:
             buckets.setdefault(key, []).append(row)
     groups = []
     for key, members in buckets.items():
-        members.sort(key=lambda r: _rank(r, key))
-        keep, rest = members[0], members[1:]
+        keep, *rest = _keeper_first(members, key)
         name = names.of(_clean(keep["name"]))
         if rest or _clean(keep["name"]) != name:
             groups.append(Group(name, keep, rest))
