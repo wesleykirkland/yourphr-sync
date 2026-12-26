@@ -34,7 +34,7 @@ jobs:
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
-          version: 2026.12.18
+          version: 2026.12.19
           bootstrap: true
           # Only this repo's setup - never [bootstrap] parts from the runner image.
           bootstrap_args: --only tools,task
@@ -119,7 +119,7 @@ jobs:
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
-          version: 2026.12.18
+          version: 2026.12.19
           bootstrap: true
           bootstrap_args: --only tools,task
       - run: mise run test
@@ -138,7 +138,7 @@ jobs:
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         timeout-minutes: 3
         with:
-          version: 2026.12.18
+          version: 2026.12.19
           install_args: python uv
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: mise run image
