@@ -112,6 +112,7 @@ class ConvertStats:
     patient_added: int = 0
     observations_separated: int = 0
     weights_converted: int = 0
+    vitals_recoded: int = 0
 
     @property
     def sent_total(self) -> int:
@@ -422,6 +423,56 @@ def _fit_observation(body: dict[str, Any]) -> bool:
     return True
 
 
+# "Vital signs" as a whole. Epic puts it on every vital sign, often before the real code.
+_VITAL_SIGNS_PANEL = "8716-3"
+_BP_PANEL = "85354-9"
+_BP_MARKERS = frozenset({"8480-6", "8462-4"})
+
+
+def loinc_codes(concept: Any) -> list[str]:
+    """The LOINC codes of a CodeableConcept, in order."""
+    codings = concept.get("coding") if isinstance(concept, dict) else None
+    return [
+        c["code"]
+        for c in codings or []
+        if isinstance(c, dict) and c.get("system") == _LOINC and isinstance(c.get("code"), str)
+    ]
+
+
+def _fit_vital_codes(body: dict[str, Any]) -> bool:
+    """Put the code that says what was measured first; True when the codes changed.
+
+    Health Assistant files a reading under the biomarker of its first LOINC code alone.
+    With 8716-3 first, pulse and respirations became one "Pulse" trend. That code is
+    dropped when the reading has another. A reading with a systolic or diastolic
+    component leads with the blood pressure panel code, whatever cuff code it came with.
+    """
+    codes = loinc_codes(body.get("code"))
+    drop: set[str] = set()
+    if set(codes) - {_VITAL_SIGNS_PANEL}:
+        drop.add(_VITAL_SIGNS_PANEL)
+    lead: list[dict[str, Any]] = []
+    markers = {
+        code
+        for c in body.get("component") or []
+        if isinstance(c, dict)
+        for code in loinc_codes(c.get("code"))
+    }
+    if markers & _BP_MARKERS and codes[:1] != [_BP_PANEL]:
+        drop.add(_BP_PANEL)
+        lead = [{"system": _LOINC, "code": _BP_PANEL}]
+    if not lead and not drop & set(codes):
+        return False
+    code = body.get("code") or {}
+    kept = [
+        c
+        for c in code.get("coding") or []
+        if not (isinstance(c, dict) and c.get("system") == _LOINC and c.get("code") in drop)
+    ]
+    body["code"] = {**code, "coding": [*lead, *kept]}
+    return True
+
+
 _FIT = {
     "Encounter": _fit_encounter_all,
     "DiagnosticReport": _fit_diagnostic_report,
@@ -587,6 +638,8 @@ def _to_body(
         fit(body)
     if rtype == "Observation" and _fit_observation(body):
         ctx.stats.weights_converted += 1
+    if rtype == "Observation" and _fit_vital_codes(body):
+        ctx.stats.vitals_recoded += 1
     if rtype == "Observation" and rid in shifts:
         body["effectiveDateTime"] = _shift_seconds(body["effectiveDateTime"], shifts[rid])
         ctx.stats.observations_separated += 1

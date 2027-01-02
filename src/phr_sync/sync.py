@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from phr_sync import consolidate, documents, extras, telemetry, vaccines, visits
+from phr_sync import biomarkers, consolidate, documents, extras, telemetry, vaccines, visits
 from phr_sync.clients import HealthAssistant, SyncError, YourPHR
 from phr_sync.doctors import DoctorMap, DoctorsFileError
 from phr_sync.filters import Peers, duplicate_encounters, unreferenced_practitioners
@@ -314,10 +314,12 @@ def _sync_source(
         entries = kept_entries
     metrics.inc("phr_sync_observations_separated_total", stats.observations_separated)
     metrics.inc("phr_sync_weights_converted_total", stats.weights_converted)
+    metrics.inc("phr_sync_vitals_recoded_total", stats.vitals_recoded)
     for rtype, n in stats.skipped.items():
         metrics.inc("phr_sync_resources_skipped_total", n, type=rtype)
     metrics.inc("phr_sync_references_dropped_total", stats.references_dropped)
 
+    _ensure_vitals(metrics, sid=sid, ha=ha, entries=entries)
     imported = _import_entries(cfg, metrics, sid=sid, ha=ha, entries=entries)
     if imported is None:
         return False
@@ -423,6 +425,23 @@ def _keep_ha_status(
         held_back,
     )
     return entries
+
+
+def _ensure_vitals(
+    metrics: Metrics, *, sid: str, ha: HealthAssistant, entries: list[dict[str, Any]]
+) -> None:
+    """The blood pressure and heart rate biomarkers the entries need, before the import
+    makes its own. A failure only costs the name, so the records go over regardless."""
+    codes = biomarkers.vitals_in(entries)
+    if not codes:
+        return
+    try:
+        for entry in biomarkers.missing(codes, ha.biomarkers()):
+            ha.create_biomarker(entry)
+            log.info("source %s: added biomarker %s", sid, entry["name"])
+    except SyncError as exc:
+        log.warning("source %s: cannot add the vital-sign biomarkers: %s", sid, exc)
+        metrics.inc("phr_sync_failures_total", stage="biomarkers")
 
 
 def _created_updated(result: dict[str, Any]) -> tuple[int, int]:

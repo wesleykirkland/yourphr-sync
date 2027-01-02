@@ -128,6 +128,7 @@ def test_results_and_allergies(first_pass: str, ha: HealthAssistant, patient: st
     readings = sorted(
         (o["code"]["coding"][0]["code"], round(o["value_quantity"]["value"], 1))
         for o in observations
+        if o["value_quantity"]
     )
     # Two heart rates with the same name and time stay two readings.
     assert [r for r in readings if r[0] == "8867-4"] == [
@@ -135,9 +136,21 @@ def test_results_and_allergies(first_pass: str, ha: HealthAssistant, patient: st
         ("8867-4", 72),
         ("8867-4", 74),
     ]
-    assert [r[0] for r in readings if r[0] != "8867-4"] == ["2345-7"]
+    assert [r[0] for r in readings if r[0] != "8867-4"] == ["2345-7", "9279-1"]
     allergies = _get(ha, f"/allergies/patient/{patient}")
     assert [a["code"]["text"] for a in allergies] == ["Penicillin"]
+
+
+def test_vital_signs_reach_the_dashboards_biomarkers(
+    first_pass: str, ha: HealthAssistant, patient: str
+) -> None:
+    """The series Health Assistant's dashboard cards read, by biomarker slug."""
+    trends = _get(ha, "/analytics/trends", patient_id=patient, period="all-time")
+    series = {k: {p["value"] for p in v} for k, v in trends["biomarkers"].items()}
+    assert series["systolic-blood-pressure"] == {118}
+    assert series["diastolic-blood-pressure"] == {76}
+    assert {70, 72, 74} <= series["heart-rate"]
+    assert series["respirations"] == {15}
 
 
 def test_medications(first_pass: str, ha: HealthAssistant, patient: str) -> None:

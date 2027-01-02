@@ -369,6 +369,41 @@ def _more_resources() -> list[dict]:
             }
             for n, value in ((2, 70), (3, 74))
         ),
+        # As Epic sends them: the generic vital-signs code (8716-3) before the real one,
+        # and a cuff pressure whose values are only in its components.
+        {
+            "resourceType": "Observation",
+            "id": "e2e-respirations-1",
+            "status": "final",
+            "code": {
+                "text": "Respirations",
+                "coding": [{"system": LOINC, "code": c} for c in ("8716-3", "9279-1")],
+            },
+            "subject": REF,
+            "effectiveDateTime": when,
+            "valueQuantity": {"value": 15, "unit": "/min"},
+        },
+        {
+            "resourceType": "Observation",
+            "id": "e2e-blood-pressure-1",
+            "status": "final",
+            "code": {
+                "text": "NIBP",
+                "coding": [{"system": LOINC, "code": c} for c in ("8716-3", "55284-4")],
+            },
+            "subject": REF,
+            "effectiveDateTime": when,
+            "component": [
+                {
+                    "code": _coding(LOINC, code, name),
+                    "valueQuantity": {"value": value, "unit": "mmHg"},
+                }
+                for code, name, value in (
+                    ("8480-6", "Systolic", 118),
+                    ("8462-4", "Diastolic", 76),
+                )
+            ],
+        },
         # -- events -------------------------------------------------------------------
         {
             "resourceType": "ServiceRequest",
