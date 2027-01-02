@@ -436,6 +436,7 @@ class FakeServices(_EventsMixin, _VaccinesMixin, _DocumentsMixin, _VisitsMixin):
         self.event_writes: list[tuple[str, str, dict]] = []
         self.ha_headers: list[httpx.Headers] = []
         self.yourphr_auth: list[str] = []
+        self.biomarkers: list[dict] = []
         self.medications: list[dict] = []  # GET /medications/patient/{id}
 
     def yourphr(self, request: httpx.Request) -> httpx.Response:
@@ -467,6 +468,11 @@ class FakeServices(_EventsMixin, _VaccinesMixin, _DocumentsMixin, _VisitsMixin):
             return self._documents(request)
         if path.startswith("/api/v1/vaccines"):
             return self._vaccines(request)
+        if path == "/api/v1/biomarkers/":
+            if request.method == "POST":
+                self.biomarkers.append(json.loads(request.content))
+                return httpx.Response(201, json=self.biomarkers[-1])
+            return httpx.Response(200, json=self.biomarkers)
         if path == f"/api/v1/medications/patient/{PATIENT}":
             return httpx.Response(200, json=self.medications)
         if path.startswith(("/api/v1/examinations", "/api/v1/doctors", "/api/v1/organizations")):

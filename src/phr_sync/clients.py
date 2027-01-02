@@ -220,6 +220,16 @@ class HealthAssistant:
         if r.status_code >= 400 and r.status_code != 404:
             raise _fail("Health Assistant event delete", r)
 
+    def biomarkers(self) -> list[dict[str, Any]]:
+        """Every biomarker the account sees (the household's and the built-in ones)."""
+        rows = _data("Health Assistant biomarkers", self.http.get("/api/v1/biomarkers/"))
+        return [b for b in rows if isinstance(b, dict)] if isinstance(rows, list) else []
+
+    def create_biomarker(self, entry: dict[str, Any]) -> None:
+        r = self.http.post("/api/v1/biomarkers/", json=entry)
+        if r.status_code >= 400:
+            raise _fail("Health Assistant biomarker create", r)
+
     def vaccine_catalog(self) -> list[dict[str, Any]]:
         r = self.http.get("/api/v1/vaccines/catalog")
         if r.status_code >= 400:

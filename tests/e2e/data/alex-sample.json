@@ -666,6 +666,94 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:e2e-respirations-1",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "e2e-respirations-1",
+        "status": "final",
+        "code": {
+          "text": "Respirations",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "8716-3"
+            },
+            {
+              "system": "http://loinc.org",
+              "code": "9279-1"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/e2e-patient"
+        },
+        "effectiveDateTime": "2024-08-20T10:00:00Z",
+        "valueQuantity": {
+          "value": 15,
+          "unit": "/min"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:e2e-blood-pressure-1",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "e2e-blood-pressure-1",
+        "status": "final",
+        "code": {
+          "text": "NIBP",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "8716-3"
+            },
+            {
+              "system": "http://loinc.org",
+              "code": "55284-4"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/e2e-patient"
+        },
+        "effectiveDateTime": "2024-08-20T10:00:00Z",
+        "component": [
+          {
+            "code": {
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8480-6",
+                  "display": "Systolic"
+                }
+              ],
+              "text": "Systolic"
+            },
+            "valueQuantity": {
+              "value": 118,
+              "unit": "mmHg"
+            }
+          },
+          {
+            "code": {
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8462-4",
+                  "display": "Diastolic"
+                }
+              ],
+              "text": "Diastolic"
+            },
+            "valueQuantity": {
+              "value": 76,
+              "unit": "mmHg"
+            }
+          }
+        ]
+      }
+    },
+    {
       "fullUrl": "urn:uuid:e2e-order-1",
       "resource": {
         "resourceType": "ServiceRequest",

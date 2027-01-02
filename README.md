@@ -209,6 +209,14 @@ copies are not recorded as sent, so removing the rule sends them. Counts are in
   unit, so one weight trend would plot 80 (kg) next to 80000 (g). Every body weight (LOINC
   29463-7 and its measured / stated / estimated siblings) goes over in kg
   (`phr_sync_weights_converted_total`); other quantities keep their unit.
+- **Blood pressure and heart rate.** Health Assistant files a reading under its first LOINC code
+  alone. Epic lists the generic "vital signs" code (8716-3) first, so pulse and respirations
+  landed in one trend; phr-sync drops it when the reading has a code of its own, and leads a
+  reading with systolic / diastolic components with the blood pressure panel code
+  (`phr_sync_vitals_recoded_total`). Health Assistant also ships no such biomarkers, so
+  "Systolic blood pressure", "Diastolic blood pressure" and "Heart rate" are created when no
+  biomarker has their LOINC code. A reading already linked to a biomarker keeps that link when
+  it is re-sent: Health Assistant maps only unlinked ones.
 - **Provider notes** (DocumentReference with HTML or text) are appended, as plain text, to the
   notes of their visit; a new note re-sends its visit.
 - **Immunizations** go to Health Assistant's Vaccinations, matched to its vaccine catalog by CVX
